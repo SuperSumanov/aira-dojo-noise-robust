@@ -2,6 +2,8 @@
 
 日期：2026-07-27
 
+最后验证：2026-10-29（Python 3.12、pandas 2.2.3、mlxtend 0.23.4）
+
 本文说明在没有 Apptainer/Singularity，或 Docker NVIDIA Container Toolkit 不可用时，如何直接
 使用 README 中创建的 `aira-dojo` conda 环境运行 agent。该方案不构建或启动
 `superimage`，而是使用仓库自带的 `PythonInterpreter` 在当前 conda 环境的子进程中执行候选代码。
@@ -48,7 +50,8 @@ conda activate aira-dojo
 python -m pip install -e .
 ```
 
-如果环境已经存在，先确认解释器和核心数值栈，不要为了匹配 superimage 而降级它们：
+如果环境已经存在，先确认实际解释器和核心数值栈。不要因为 superimage 使用另一组版本就跳过
+检查，也不要假定“之后只装过其他包”不会改变这些版本：
 
 ```bash
 conda activate aira-dojo
@@ -63,9 +66,44 @@ print("scikit-learn:", sklearn.__version__)
 PY
 ```
 
-README 环境当前预期为 Python 3.12、NumPy 2.2、pandas 2.2 和 SciPy 1.15。`environment.yaml`
-本身使用 pip requirements transaction，因此后续 Python 包也建议用当前环境中的
-`python -m pip` 安装，而不是对已有环境执行一次大范围的 `conda install` 求解。
+当前锁定版本以仓库根目录的 `requirements.txt` 为准，包括 Python 3.12、NumPy 2.2.4、
+pandas 2.2.3、SciPy 1.15.2 和 scikit-learn 1.6.1。`environment.yaml` 本身引用这份
+requirements，因此后续 Python 包也使用当前环境中的 `python -m pip` 安装，不要对已有环境执行
+一次大范围的 `conda install` 求解。
+
+继续工作前先对 pandas 执行明确的版本门禁：
+
+```bash
+conda activate aira-dojo
+python - <<'PY'
+from importlib.metadata import version
+
+expected = {
+    "pandas": "2.2.3",
+}
+
+mismatches = []
+for package, wanted in expected.items():
+    try:
+        installed = version(package)
+    except Exception as exc:
+        mismatches.append(f"{package}: not installed ({exc})")
+        continue
+    print(f"{package}: {installed}")
+    if installed != wanted:
+        mismatches.append(f"{package}: expected {wanted}, found {installed}")
+
+if mismatches:
+    raise SystemExit("\n".join(["Version check failed:", *mismatches]))
+print("Version check: OK")
+PY
+```
+
+`mlxtend` 不在主 requirements 中，但如果后续安装了它，也必须固定为 `0.23.4`。从
+`mlxtend 0.24.0` 开始，其 wheel 要求
+`pandas>=2.3.3`、`numpy>=2.3.5` 和 `scipy>=1.16.3`；如果环境中安装不带版本号的
+`mlxtend`，pip 会为了满足新版本依赖而把已锁定的 pandas 等包升级，pandas 3.x 就会重新
+进入环境。
 
 ## 3. 先安装 CUDA PyTorch
 
@@ -139,7 +177,7 @@ python -m pip install \
   loguru \
   mapclassify \
   markovify \
-  mlxtend \
+  "mlxtend==0.23.4" \
   nltk \
   numba \
   onnxruntime \
@@ -178,6 +216,7 @@ python -m pip install \
 | `gym` | `gymnasium` | 旧 Gym 已停止维护，和 NumPy 2 兼容性较差 |
 | `imgaug` | `albumentations` | `imgaug==0.4.0` 使用已移除的 NumPy API |
 | `faiss-gpu` | `faiss-cpu` | GPU 版会引入额外 CUDA/RAPIDS 求解；PyTorch GPU 不受影响 |
+| 无版本号 `mlxtend` | `mlxtend==0.23.4` | 0.24.0 起要求 pandas>=2.3.3、NumPy>=2.3.5，会破坏主环境锁定的数值栈 |
 
 如果某个具体 competition 明确 `import gym`，可以单独测试 `gym==0.26.2`；不要把它无条件加入
 公共环境，因为它没有现代 Python/NumPy 兼容保证。
@@ -284,6 +323,8 @@ interpreter 使用那个环境；不要覆盖主 `aira-dojo` 环境。
 - `gym`、`imgaug`：旧 API 与 NumPy 2 兼容性差；
 - superimage 的 `datasets==2.1.0`：版本过旧，使用现代 `datasets`；
 - `implicit` 的 GPU 构建：pip wheel 通常是 CPU 版本，GPU 版本需要单独的 CUDA 编译方案。
+- `mlxtend>=0.24.0`：要求 pandas>=2.3.3、NumPy>=2.3.5 和 SciPy>=1.16.3，会覆盖 README
+  environment 的锁定版本；需要 mlxtend 时使用 `mlxtend==0.23.4`。
 
 ## 7. 安装后完整检查
 
@@ -292,6 +333,82 @@ interpreter 使用那个环境；不要覆盖主 `aira-dojo` 环境。
 ```bash
 python -m pip check
 ```
+
+除下文的 `streamlit`/`protobuf` 已知冲突外，`aira-dojo` 报告的任何
+`requirement ... but you have ...` 都表示 `requirements.txt` 中的锁定版本已被后续安装覆盖，
+不能忽略。尤其是 `mlxtend` 报告 `pandas>=2.3.3` 时，应恢复
+`pandas==2.2.3` 和 `mlxtend==0.23.4`。
+
+### 7.1 pandas 3.x / `applymap` 不兼容的恢复
+
+`requirements.txt` 锁定的是 pandas 2.2.3，不是 pandas 3.x。pandas 3 移除了
+`DataFrame.applymap`，历史 MLE-bench 任务和候选代码仍可能出现这一调用；本次任务的日志也在
+grader feedback 中记录了 `'DataFrame' object has no attribute 'applymap'`，submission 因而
+被判为无效。
+
+先停止正在运行的 dojo 任务，并确认命令指向目标环境：
+
+```bash
+conda activate aira-dojo
+which python
+python -m pip show pandas mlxtend
+```
+
+如果 pandas 不是 2.2.3，执行锁定版本的强制重装：
+
+```bash
+python -m pip install \
+  --force-reinstall \
+  --no-deps \
+  pandas==2.2.3 \
+  mlxtend==0.23.4
+```
+
+显式安装 `mlxtend==0.23.4` 是必要步骤，否则下一次不带版本号的 `pip install mlxtend`
+仍可能把 pandas 重新升级到 3.x。
+
+然后验证 pandas 自身和 grader 依赖的接口：
+
+```bash
+python - <<'PY'
+import pandas as pd
+
+assert pd.__version__ == "2.2.3", pd.__version__
+result = pd.DataFrame({"value": [1, 2]}).applymap(lambda value: value * 2)
+assert result["value"].tolist() == [2, 4]
+print("pandas:", pd.__version__)
+print("DataFrame.applymap: OK")
+PY
+```
+
+在 pandas 2.2.3 中 `applymap` 会产生弃用警告，但接口存在，MLE-bench grader 可以正常使用。
+
+如果运行日志出现候选代码修改 pandas 安装目录的迹象，例如：
+
+```text
+[patch] appended to .../site-packages/pandas/__init__.py
+[patch] appended to .../site-packages/pandas/core/frame.py
+[patch] sitecustomize.py at ...
+Pandas applymap patch: VERIFIED
+```
+
+不要用 `sitecustomize.py`、`.pth` 或直接追加包源码的方式修补 pandas。这类修改位于共享 conda
+环境而不是任务 workspace，会影响所有后续进程，而且可能被 grader 与 agent 的不同启动方式
+部分加载。强制重装 pandas 会恢复被追加的 `pandas/__init__.py` 和
+`pandas/core/frame.py`；仍需检查并移除残留的兼容钩子：
+
+```bash
+find "$CONDA_PREFIX" -type f \
+  \( -iname '*applymap*' \
+     -o -path "$CONDA_PREFIX/sitecustomize.py" \
+     -o -path "$CONDA_PREFIX/lib/python3.12/sitecustomize.py" \
+     -o -path "$CONDA_PREFIX/lib/python3.12/site-packages/sitecustomize.py" \
+  \) -print
+```
+
+逐项确认输出只包含本次探测代码创建的 `*applymap*` 文件和站点级 `sitecustomize.py` 后，再使用
+同一 `find` 条件将 `-print` 改为 `-delete`。不要删除 `debugpy` 等第三方包自带的
+`sitecustomize.py`；上面的精确路径不会匹配它们。清理后重新执行版本门禁和 `pip check`。
 
 然后检查导入和 GPU：
 

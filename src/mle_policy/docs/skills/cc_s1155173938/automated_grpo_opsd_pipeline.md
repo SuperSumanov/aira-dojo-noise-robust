@@ -12,14 +12,19 @@ description: 在 cc_s1155173938 的训练环境中，用已收集的 MLE journal
 ## 1. 确定这一轮的参数和状态
 
 从仓库根目录开始，读取根目录 `AGENTS.md` 和将使用的脚本。下面的路径以实际脚本为准，
-运行时确认版本；本文记录的是 2026-11-19 核对过的行为。
+运行时确认版本；本文记录的是 2026-11-20 核对过的行为。
+
+以下参数是示例，执行前按本轮任务填写：`INPUT_ROOT`、`OUT_ROOT` 和 `PAIRS` 随任务及数据日期变化；
+`OUTPUT_ROOT` 指向本轮发布目录（例如 `outputs/wh-chaii-metric/day1`）；
+`NPROC_PER_NODE` 使用当前 allocation 实际分配的 GPU 数。数据日期与训练轮次分别确定，
+例如 `1119` 的数据可以用于 `day1`。继续中断任务时，先读取对应的 `status.md`，沿用已完成阶段的路径和产物。
 
 ```bash
 REPO=/auxstore/cse/d10/data/s1155173938/aira-dojo-noise-robust
 INPUT_ROOT="$REPO/data/augmented_mle_critic/raw_journal/wh/1112"
 OUT_ROOT="$REPO/data/mle_policy/dataset/basic/1112"
 PAIRS="$REPO/data/mle_policy/opsd/1112/pairs.jsonl"
-OUTPUT_ROOT="$REPO/outputs/wh-chaii-metric"
+OUTPUT_ROOT="$REPO/outputs/wh-chaii-metric/day1"
 MODEL_PATH=Qwen/Qwen3.8-27B
 NPROC_PER_NODE=2
 cd "$REPO"
@@ -35,11 +40,13 @@ cd "$REPO"
 本轮初始 adapter、训练参数和日志位置。用 `nvidia-smi`、现有进程、磁盘与内存余量核实资源。
 使用当前 allocation；节点或 GPU 尚未分配时，需要用户提供 allocation。
 
-轮次按本任务的 `$OUTPUT_ROOT/opsd` 判断：
+初始 adapter 根据用户指定的起点和已有轮次记录确定。例如本轮输出到 `day1`，可以从
+`day0/opsd/lora_adapter` 接续；本轮输出目录尚未创建，也可能是后续轮。
 
-- 目录不存在或确实为空：首轮 GRPO，从底模开始。
-- 有完整的 `lora_adapter/adapter_config.json` 和 `adapter_model.safetensors`：后续轮，从该 adapter 开始。
-- 目录非空但 adapter 不完整：先查上轮记录和产物，恢复完整 adapter 后继续；避免把损坏的上轮当首轮。
+- 首轮且没有前序 adapter：GRPO 从底模开始。
+- 后续轮：核对前序 adapter 的 `adapter_config.json` 和 `adapter_model.safetensors` 完整后加载。
+- 前序 adapter 不完整：先查上轮记录和产物，恢复完整 adapter 后继续。
+- 继续本轮：按 `status.md` 核对已完成阶段及 checkpoint，确定恢复入口。
 
 LoRA 接续关系固定为：上轮 OPSD adapter → 本轮 GRPO → `basic/lora_adapter` → 本轮 OPSD。
 hindsight 提炼始终使用原始 `Qwen/Qwen3.8-27B`，每轮相同。
@@ -101,6 +108,11 @@ python my_recipes/mle_policy/src/dataset/build_grpo_parquet.py \
 - 两种训练的 DataLoader 当前均 `drop_last=True`，每轮步数通常为
   `floor(训练行数 / TRAIN_BATCH_SIZE) × TOTAL_EPOCHS`。小数据不足一个 batch 时，
   将 batch 调成能执行至少一步、且满足 GPU/并行整除约束的大小，记录丢弃尾部行数。
+- GRPO 验证保留全部样本，全局验证 batch 默认为
+  `NPROC_PER_NODE × MICRO_BATCH_SIZE_PER_GPU`（两卡为4，四卡为8），保持推理 microbatch=2。
+  验证和初始策略缓存均在派发前按 `GPU数量 × log_prob_micro_batch_size_per_gpu` 的倍数
+  重复样本补齐，返回后移除补齐项，再计算验证指标或写缓存。小验证 batch 限制尾批补齐开销；
+  例如206条验证、两卡batch4时，尾批2条补至4条，指标仍统计206条。训练batch保持独立设置。
 
 ## 3. 容器和 /tmp
 
@@ -128,6 +140,26 @@ singularity shell --nv --cleanenv \
 
 依据节点配置和容器内 CUDA 初始化结果确定 12.9/13.0 模式；`nvidia-smi` 顶部的 CUDA 值表示驱动支持上限。
 保留 allocation 的 GPU 可见性限制，并核实容器内只使用分配的 GPU。
+训练和独立 vLLM 服务沿用当前 SSH session，直接运行 singularity exec。SSH session
+通常位于 ssh.service，不受 Slurm job/step 的 CPU、内存 cgroup 限制；仍需核对实际
+cgroup、宿主内存与 allocation 的 GPU 归属。srun 会引入 CPU/内存隔离：2026-11-21
+OPSD 在 srun 的 256 GiB 限制内于 vLLM sleep 备份权重时被 CPU OOM 杀掉。
+遇到这种错误先恢复 SSH 启动方式，不要为适配新引入的限制将 rollout TP=1 改成 TP=2。
+
+vLLM 不接受 UUID 不是切换 srun 的理由。在当前 SSH session 中，先用分配卡 UUID
+验证 CUDA，再设置 CUDA_DEVICE_ORDER=PCI_BUS_ID，通过 PCI 地址确定数字编号，并用
+最小探测逐卡核对 UUID、PCI 地址和张量计算。Slurm GRES IDX、设备 minor、nvidia-smi
+编号和 CUDA 数字编号不能直接互换。确认数字编号只对应已分配卡后，向 cleanenv 容器
+显式传入 CUDA_VISIBLE_DEVICES，再启动 vLLM。GPU 映射异常时，用
+`src/mle_policy/scripts/debug/reproduce_cuda_visibility.sh` 对比 SSH 与 allocation 内的
+可见编号、UUID、PCI地址和设备minor。Slurm GRES IDX、设备minor和nvidia-smi编号可能不同。
+CUDA初始化失败时，先确认allocation分配的GPU UUID，再在cleanenv容器参数中显式传入
+`--env CUDA_VISIBLE_DEVICES=GPU-<已分配卡UUID1>,GPU-<已分配卡UUID2>`，运行上述最小探测脚本
+检查cuInit和每卡张量计算。本次SSH传已分配卡UUID即可初始化成功。
+当前vLLM会把CUDA_VISIBLE_DEVICES解析为整数，因此UUID用于定位和验证；启动该版本vLLM前，
+切换为当前上下文中对应的数字编号，并再次核对实际UUID与allocation一致。
+需要使用 srun 时，重新核查其 cgroup CPU内存上限和硬ulimit；启动方式可能改变资源限制。
+2026-11-20 的异常发生于 gpu036，尚未证明该节点必须用 srun。
 从 `AGENTS.md` 设置 ulimit、缓存目录、`WANDB_MODE=offline`、
 `VLLM_WORKER_MULTIPROC_METHOD=spawn` 等环境。密钥从现有配置读取，在关闭命令回显时注入；
 运行记录只保存变量名。示例训练脚本带 `set -x`，避免通过命令参数输出凭据。
@@ -211,6 +243,8 @@ OPSD 另计每步生成时间。小样本和长序列的耗时差别很大，以
 `latest_checkpointed_iteration.txt`，按数字选择最终步，核对 actor 的 `fsdp_config.json`、
 应有的 model rank 分片、HF 配置与 `lora_train_meta.json`。训练退出且保存完成后再合并。
 当前两种 trainer 都在最后一步保存，即使最后一步不是 SAVE_FREQ 的倍数。
+默认沿用训练脚本原有保存频率：本流程的GRPO脚本为10、OPSD脚本为5。
+排查故障或临近allocation结束时可临时设为1，并记录覆盖；1119的GRPO每次保存实测约12–23秒。
 
 ### 导出 basic
 
@@ -283,14 +317,15 @@ python -m my_recipes.mle_opsd.build_dataset \
   --input "$INPUT_ROOT" \
   --output "$PAIRS" \
   --base-url http://127.0.0.1:8000/v1 \
-  --model-id qwen3.8-27b
+  --model-id qwen3.8-27b --concurrency 32
 ```
 
 `build_dataset` 通过 dojo 的 LiteLLM backend 发请求；这里只覆盖 model-id 和 base-url。
 认证读取 `PRIMARY_KEY_<模型名转大写且点号/连字符换成下划线>`，其次 `PRIMARY_KEY`，
 因此显式设置上述本地服务 key，避免继承源 journal 的远端凭据。
 
-默认并发为 4；显存有余量但吞吐不足时逐步提高 `--concurrency`，观察吞吐、排队和错误率。
+优先使用并发32；出现显存、超时或服务负载问题时，降为16并沿用同一缓存继续生成。
+记录吞吐、排队和错误率；输入或结构校验错误应定位具体样本。
 KV cache 不足时先降低服务并发/`max-num-seqs`；确需减少 131072 上限时先测实际提炼输入长度。
 
 `pairs.jsonl` 是追加式断点缓存，以 sample_id 跳过已完成项；故障后沿用同一路径重跑。

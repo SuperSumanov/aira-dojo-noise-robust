@@ -5,7 +5,7 @@ Each ``JOURNAL.jsonl`` line is expected to contain a node object under
 fields are represented as ``None`` while parsing and are ignored by numeric
 aggregations.
 
-Six curves are produced per folder:
+Seven curves are produced per folder:
 
 ``max_score`` / ``avg_max_score``
     The best official score seen so far, taken over all runs / per run then
@@ -19,6 +19,11 @@ Six curves are produced per folder:
     when it stops).  Then take the max / the mean over runs.  A widening gap
     between these curves and ``max_metric`` is the signal that the internal
     metric is being hacked.
+``batch_selected_score``
+    Across all runs under the input folder, pick the node with the highest
+    internal metric seen so far and report its official score. Equal metrics
+    retain the first node in sorted journal path / file order. If that node
+    has no official score, the value is missing.
 """
 
 from __future__ import annotations
@@ -41,6 +46,7 @@ CURVE_NAMES = (
     "avg_max_metric",
     "max_selected_score",
     "avg_selected_score",
+    "batch_selected_score",
 )
 
 CURVE_TITLES = {
@@ -50,6 +56,7 @@ CURVE_TITLES = {
     "avg_max_metric": "Avg Max Metric",
     "max_selected_score": "Max Score @ Max Metric",
     "avg_selected_score": "Avg Score @ Max Metric",
+    "batch_selected_score": "Score @ Batch Max Metric",
 }
 
 
@@ -120,7 +127,7 @@ def _elapsed_seconds(value: datetime | float, start: datetime | float) -> float 
 
 
 def aggregate_folder(folder: str | Path, interval: float) -> tuple[list[float], dict[str, list[float | None]]]:
-    """Compute the six curves for all journals under one folder."""
+    """Compute the seven curves for all journals under one folder."""
     if interval <= 0:
         raise ValueError("interval must be positive")
     journals: list[list[tuple[float, float | None, float | None]]] = []
@@ -156,6 +163,7 @@ def aggregate_folder(folder: str | Path, interval: float) -> tuple[list[float], 
         per_journal_selected_scores: list[float] = []
         all_scores: list[float] = []
         all_metrics: list[float] = []
+        batch_chosen = None
         for entries in journals:
             selected = [entry for entry in entries if entry[0] <= cutoff]
             scores = [entry[1] for entry in selected if entry[1] is not None]
@@ -176,6 +184,8 @@ def aggregate_folder(folder: str | Path, interval: float) -> tuple[list[float], 
                     chosen = (score, metric)
             if chosen is not None and chosen[0] is not None:
                 per_journal_selected_scores.append(chosen[0])
+            if chosen is not None and (batch_chosen is None or chosen[1] > batch_chosen[1]):
+                batch_chosen = chosen
         curves["max_score"].append(max(all_scores) if all_scores else None)
         curves["avg_max_score"].append(mean(per_journal_scores) if per_journal_scores else None)
         curves["max_metric"].append(max(all_metrics) if all_metrics else None)
@@ -186,6 +196,7 @@ def aggregate_folder(folder: str | Path, interval: float) -> tuple[list[float], 
         curves["avg_selected_score"].append(
             mean(per_journal_selected_scores) if per_journal_selected_scores else None
         )
+        curves["batch_selected_score"].append(batch_chosen[0] if batch_chosen is not None else None)
     return times, curves
 
 
@@ -209,12 +220,13 @@ def plot_folders(
     output: str | Path | None = None,
     title: str | None = None,
 ) -> Any:
-    """Plot one line per folder for each of the six aggregate metrics."""
+    """Plot one line per folder for each aggregate metric."""
     import matplotlib.pyplot as plt
 
     folder_paths = [Path(folder) for folder in folders]
     folder_results = [(folder, aggregate_folder(folder, interval)) for folder in folder_paths]
-    figure, axes = plt.subplots(2, 3, figsize=(18, 8), sharex=False)
+    rows = math.ceil(len(CURVE_NAMES) / 3)
+    figure, axes = plt.subplots(rows, 3, figsize=(18, 4 * rows), sharex=False)
     figure.suptitle(title if title is not None else _default_title(folder_paths), fontsize=14)
     axes_by_name = dict(zip(CURVE_NAMES, axes.flat))
     for folder, (times, curves) in folder_results:
@@ -225,7 +237,9 @@ def plot_folders(
             axis.set_title(CURVE_TITLES[name])
             axis.set_xlabel("Seconds since first node")
             axis.grid(True, alpha=0.3)
-    for axis in axes.flat:
+    for axis in axes.flat[len(CURVE_NAMES):]:
+        axis.set_visible(False)
+    for axis in axes_by_name.values():
         if folder_results:
             axis.legend()
     figure.tight_layout()

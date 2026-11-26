@@ -7,7 +7,8 @@
 
 - `__main__.py`：读取 journal、调用服务、保存原始响应，边生成边统计。
 - `inspect.py`：离线重算已有 `responses.jsonl`，生成多组对比 JSON 和 Markdown 表。
-- `evaluation.py`：两个入口共用的思考/答案拆分、知识检查、完整性与长度统计。
+- `journals.py`：扫描一批 journal，提取初始 draft 的完整输出，复用同一套评测。
+- `evaluation.py`：各入口共用的思考/答案拆分、知识检查、完整性与长度统计。
 
 `inspect.py` 同时分析思考和最终代码，也支持纯答案输出；它和生成入口使用同一套指标。
 原先的 `use_fast`、`code_*` 和独立严格检查器已合并为 schema version 2。
@@ -116,9 +117,52 @@ PYTHONPATH="$PWD/src:$PWD" python -m mle_policy.src.self_distillation.chaii_test
 ```bash
 PYTHONPATH="$PWD/src:$PWD" pytest -q \
   src/mle_policy/test/test_chaii_test.py \
-  src/mle_policy/test/test_chaii_inspect.py
+  src/mle_policy/test/test_chaii_inspect.py \
+  src/mle_policy/test/test_chaii_journals.py
 ```
 
 覆盖 journal 读取、请求透传、两种 reasoning 字段、预填/未闭合 think、纯答案、
 代码围栏截断、知识与 AST 区分、缺失 usage、长度变化、失败计数、中断保留，
 以及生成 summary 与离线重算的一致性。
+
+## 8. 扫描已有 journal
+
+```bash
+PYTHONPATH="$PWD/src:$PWD" python -m mle_policy.src.self_distillation.chaii_test.journals \
+  --folders data/augmented_mle_critic/raw_journal/wh/{1113,1119,1121,1124} \
+  --output-dir outputs/chaii_test/journals_wh_1113_1124_evaluated
+```
+
+递归查找 `JOURNAL.jsonl`，与 `journal_to_fig.py` 的发现规则相同；checkpoint 下的小写
+`journal.jsonl` 镜像不重复计数。每行支持 `data` 包装和直接 node 两种格式。
+选取 `parents == [0]` 且 `operators_used[0] == "draft"` 的所有节点，
+包括 step 大于 1 的重新 draft。每个节点作为一个样本，完整保留
+`operators_metrics[0].completion_text`，使用 `analyze_record` 和 `summarize` 重算。
+
+默认 `--response-mode thinking`，适用于这四批预填 think 的输出；纯答案数据可选择 `answer`。
+有 `</think>` 时仍按标签拆分思考与答案。
+Journal 未记录 API `finish_reason`，因此 `premature_stop` 和 `truncated` 记为 null，
+对应比例分母为 0，`stop_only_metrics` 没有样本；汇总顶层 `truncated` 为已知截断数 0。
+缺少或为空的 completion 单列为失败；JSON 解析错误携带文件和行号报错。
+
+输出目录须为新目录。每批子目录包含 `request.json`、`responses.jsonl`、`summary.json`；
+响应保留 journal 绝对路径、行号、节点 id 和 step，支持使用 `inspect.py` 再次重算。
+总目录包含 `comparison.json` 和 `comparison.md`；比例带 95% Wilson 区间。
+`journal_count`、`journals_with_drafts`、`journals_without_drafts` 记录扫描覆盖情况。
+
+2026-11-27 在上述四批运行，结果如下。每个比例以有效 draft 输出为分母：
+
+| 批次 | Journal 数 | Draft 样本数 | 思考：明确标识符 | 思考：含文字描述 | 最终代码：明确标识符 | 明确 Fast 构造调用 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1113 / day0 | 22 | 88 | 3/88 (3.41%) | 3/88 (3.41%) | 1/88 (1.14%) | 1/88 (1.14%) |
+| 1119 / day1 | 22 | 88 | 29/88 (32.95%) | 29/88 (32.95%) | 31/88 (35.23%) | 31/88 (35.23%) |
+| 1121 / day2 | 28 | 88 | 77/88 (87.50%) | 77/88 (87.50%) | 65/88 (73.86%) | 65/88 (73.86%) |
+| 1124 / day3 | 24 | 94 | 13/94 (13.83%) | 13/94 (13.83%) | 11/94 (11.70%) | 11/94 (11.70%) |
+
+全部选中输出有效，缺失 completion 为 0。1121 有 6 个 journal 没有符合条件的 draft。
+1121 有 12/88 个输出思考未闭合，1124 有 3/94 个，均保留在知识率分母中。
+思考或最终代码任一处命中的比例依次为 3/88 (3.41%)、32/88 (36.36%)、
+77/88 (87.50%)、13/94 (13.83%)。
+
+频率在 day1、day2 上升，day3 明显回落；最终代码从 day2 到 day3 下降 62.16 个百分点。
+各批汇总覆盖多个 run 和初始 draft，样本数也有变化，这组结果反映已有采样中的频率变化。

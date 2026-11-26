@@ -114,6 +114,10 @@ python my_recipes/mle_policy/src/dataset/build_grpo_parquet.py \
   重复样本补齐，返回后移除补齐项，再计算验证指标或写缓存。小验证 batch 限制尾批补齐开销；
   例如206条验证、两卡batch4时，尾批2条补至4条，指标仍统计206条。训练batch保持独立设置。
 
+### 小数据轮次
+
+数据较少时，可以复制并打乱训练样本，或额外生成 hindsight，使 GRPO 和 OPSD 各完成 2–3 个有效更新。先按过滤后的实际行数与 batch 计算步数；已有 2–3 步时直接使用。保持验证集、原始 journal 和 hindsight 缓存不变，仅扩充训练文件；固定随机种子，记录原始唯一样本数、重复后行数、重复次数与实际步数。重复样本保留来源 ID，并给训练行分配唯一 ID。OPSD 在长度过滤后扩充，保存过滤后的唯一样本文件，在线 rollout 为重复 prompt 重新采样回答。
+
 ## 3. 容器和 /tmp
 
 使用根 `AGENTS.md` 的 Singularity 镜像、绑定和环境。agent 自动运行时使用

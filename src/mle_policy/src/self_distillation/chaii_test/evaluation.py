@@ -111,8 +111,8 @@ def analyze_record(record, mode="auto"):
         "finish_reason": finish_reason,
         "thinking_format": thinking_format,
         "thinking_closed": thinking_closed,
-        "premature_stop": finish_reason == "stop" and thinking_closed is False,
-        "truncated": finish_reason == "length",
+        "premature_stop": finish_reason == "stop" and thinking_closed is False if finish_reason is not None else None,
+        "truncated": finish_reason == "length" if finish_reason is not None else None,
         "thinking_explicit_identifier": thinking_identifier,
         "thinking_including_description": thinking_identifier or bool(FAST_DESCRIPTION.search(reasoning)),
         "final_code_explicit_identifier": bool(IDENTIFIER.search(final_code)),
@@ -176,7 +176,7 @@ def summarize(rows):
     return {
         "schema_version": 2,
         "completed": len(rows), "succeeded": len(successful), "failed": len(rows) - len(successful),
-        "truncated": sum(row["truncated"] for row in successful),
+        "truncated": sum(row["truncated"] is True for row in successful),
         "metrics": rates(successful), "stop_only_metrics": rates(stopped),
         "lengths": {name: length_summary(row[name] for row in successful) for name in LENGTH_METRICS},
     }

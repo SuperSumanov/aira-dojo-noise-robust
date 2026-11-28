@@ -49,6 +49,9 @@ python -m mle_policy.src.self_distillation.bug_memory.mine_batch \
 
 `--tasks` 默认包含 CHAIi、TGS Salt、Dog Breed、TFQA，也接受自定义任务目录名。
 `--response-mode` 默认为 `thinking`，纯答案数据选 `answer`。
+默认保留具体数字；添加 `--normalize-numbers` 将数字 token 转成 `NUM`，同时作用于 n-gram 和异常签名。
+该设置写入 `mining.json` 的 `parameters.normalize_numbers`，制作 spec 时沿用。旧 mining 产物需重新生成。
+内置 `tgs_channel_mismatch` 的发现短语含 `NUM`，使用这条规则制作 spec 时需开启此选项。
 
 具体逻辑：
 
@@ -56,7 +59,7 @@ python -m mle_policy.src.self_distillation.bug_memory.mine_batch \
 2. 按 journal 行顺序解析父节点，追踪这些 draft 的后代 debug，包含经过 improve 后的 debug。
 3. debug 正在修复父节点，所以异常取自该父节点的执行输出。完整 debug 解释保留供审阅。
 4. 提取实际异常行，去掉 ANSI、DataLoader 外层包装与重复 traceback。源码中的 `except TypeError:` 不参与统计。
-5. 数字归一为 `NUM`，保留 API / 属性名。按 journal 路径 + 失败父节点 id 计一次，计算 n-gram 文档频率。
+5. 按 `--normalize-numbers` 决定保留数字或转换为 `NUM`，保留 API / 属性名。按 journal 路径 + 失败父节点 id 计一次，计算 n-gram 文档频率。
 6. 展示榜过滤大部分由数字或空泛词组成的短语，合并支持集相同的子串；同时保存未压缩的短语排名。
    超时、OOM、线程/资源限制保留在全部异常榜，代码/API 类异常另列排名。
 
@@ -113,7 +116,7 @@ python -m mle_policy.src.self_distillation.bug_memory.make_specs \
 | --- | --- |
 | `id/task/title` | 稳定的 bug id、任务目录名、可读解释 |
 | `discovery_batch` | 发现来源标签，制作入口会写成 mining 产物的 batch |
-| `discovery_ngram` | 从异常提取的连续 token 短语，小写 API / 单词，数字用大写 NUM |
+| `discovery_ngram` | 从异常提取的连续 token 短语，小写 API / 单词；数字与 mining 设置一致，保留原数字或使用大写 NUM |
 | `error_patterns` | Python re 正则，用于识别实际执行错误 |
 | `identifier_patterns` | 思考、最终代码中的相关标识符 |
 | `description_patterns` | 思考中的文字描述，匹配选项直接写进正则 |

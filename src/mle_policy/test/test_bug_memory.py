@@ -165,3 +165,35 @@ def test_exception_signature_ties_have_deterministic_order():
     first = mine_task([event])
     second = mine_task([{**event, "errors": list(reversed(errors))}])
     assert first == second
+
+
+def test_number_normalization_merges_only_when_enabled():
+    events = [{"journal": "a", "parent_id": str(i), "errors": [
+        f"RuntimeError: expected input to have {expected} channels but got {actual} channels instead"
+    ]} for i, (expected, actual) in enumerate([(3, 1), (64, 32)])]
+    exact = mine_task(events)
+    normalized = mine_task(events, normalize_numbers=True)
+    assert len(exact["all_exception_signatures"]) == 2
+    assert all(row["parents"] == 1 for row in exact["all_exception_signatures"])
+    assert len(normalized["all_exception_signatures"]) == 1
+    assert normalized["all_exception_signatures"][0]["parents"] == 2
+    assert any("3 channels" in row["text"] for row in exact["raw_ngrams"])
+    assert any("64 channels" in row["text"] for row in exact["raw_ngrams"])
+    assert any("NUM channels" in row["text"] for row in normalized["raw_ngrams"])
+
+
+@pytest.mark.parametrize("normalize_numbers", [False, True])
+def test_spec_validation_uses_mining_number_setting(tmp_path, normalize_numbers):
+    spec = next(spec for spec in BUG_SPECS if spec.id == "tgs_channel_mismatch")
+    if not normalize_numbers:
+        spec = replace(spec, discovery_ngram="channels but got 1 channels instead")
+    batch = tmp_path / "source"
+    error = "RuntimeError: expected input to have 3 channels, but got 1 channels instead"
+    write_journal(batch / spec.task / "run" / "json" / "JOURNAL.jsonl", [
+        node(0), node(1, "draft", [0], output=error), node(2, "debug", [1]),
+    ])
+    mine_batch(batch, tmp_path / "mining", [spec.task], normalize_numbers=normalize_numbers)
+    manifest = json.loads((tmp_path / "mining" / "mining.json").read_text())
+    assert manifest["parameters"]["normalize_numbers"] is normalize_numbers
+    catalog = make_specs(tmp_path / "mining", [spec], tmp_path / "specs")
+    assert catalog[0].discovery_ngram == spec.discovery_ngram

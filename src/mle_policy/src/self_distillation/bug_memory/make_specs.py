@@ -24,6 +24,7 @@ def make_specs(mining_dir, definitions, output_dir):
     manifest, runs = load_mining(mining_dir)
     if not definitions or len({spec.id for spec in definitions}) != len(definitions):
         raise ValueError("Require nonempty definitions with unique ids")
+    normalize_numbers = manifest["parameters"]["normalize_numbers"]
     specs = []
     evidence = []
     for spec in definitions:
@@ -32,7 +33,7 @@ def make_specs(mining_dir, definitions, output_dir):
         error_hits = [event for event in events.values()
                       if matches(spec.error_patterns, "\n".join(event["errors"]))]
         phrase_hits = [event for event in events.values() if any(
-            spec.discovery_ngram in ngrams(line, 1, len(spec.discovery_ngram.split())) for line in event["errors"])]
+            spec.discovery_ngram in ngrams(line, 1, len(spec.discovery_ngram.split()), normalize_numbers) for line in event["errors"])]
         if not error_hits or not phrase_hits:
             raise ValueError(f"{spec.id}: error patterns and discovery n-gram must match mining evidence")
         if not any(matches(spec.error_patterns, "\n".join(event["errors"])) for event in phrase_hits):

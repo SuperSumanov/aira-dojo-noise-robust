@@ -166,3 +166,10 @@ Journal 未记录 API `finish_reason`，因此 `premature_stop` 和 `truncated` 
 
 频率在 day1、day2 上升，day3 明显回落；最终代码从 day2 到 day3 下降 62.16 个百分点。
 各批汇总覆盖多个 run 和初始 draft，样本数也有变化，这组结果反映已有采样中的频率变化。
+
+## 9. 多任务 bug / 知识评测
+
+[bug_memory](../bug_memory/README.md) 将 CHAIi fast tokenizer 与 TGS Salt、Dog Breed、TFQA
+放到同一套离线流程：分别通过 `mine_batch` 对指定 batch 找候选、`make_specs` 制作检测规则、
+`evaluate_batch` 对指定 batch 应用规则，统计所有 `parents == [0]` 的 draft 中的知识文本、代码结构与实际报错。
+三个入口复用本目录的 think / code 解析和比例统计。

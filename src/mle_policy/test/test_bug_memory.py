@@ -1,4 +1,4 @@
-"""Offline discovery, ancestry, reusable rules and batch trend tests."""
+"""Offline discovery, ancestry, reusable rules and single-batch workflow tests."""
 
 import json
 import re
@@ -72,11 +72,10 @@ def test_mining_counts_unique_failing_parents_and_excludes_source_lines():
                {"journal": "b", "parent_id": "timeout", "errors": ["TimeoutError: limit"]}]
     mined = mine_task(events)
     assert mined["unique_debugged_parents"] == 3
-    assert mined["actionable_exception_signatures"][0]["parents"] == 2
-    assert all(row["parents"] == 2 for row in mined["ngrams"])
-    assert any("image object has no attribute shape" in row["text"] for row in mined["ngrams"])
-    assert all("timeout" not in row["text"] for row in mined["ngrams"])
-    assert any("timeout" in row["text"] for row in mined["all_exception_signatures"])
+    assert mined["exceptions"][0]["parents"] == 2
+    assert mined["exceptions"][0]["text"] == errors[0]
+    assert mined["exceptions"][0]["examples"][0]["journal"] == "a"
+    assert any(row["text"] == "TimeoutError: limit" for row in mined["exceptions"])
 
 
 @pytest.mark.parametrize("text, mode", [
@@ -159,41 +158,50 @@ def test_spec_creation_rejects_unsupported_rules(tmp_path):
     assert not (tmp_path / "specs").exists()
 
 
-def test_exception_signature_ties_have_deterministic_order():
+def test_exception_message_ties_have_deterministic_order():
     errors = ["ValueError: beta failure", "ValueError: alpha failure"]
     event = {"journal": "a", "parent_id": "a", "errors": errors}
     first = mine_task([event])
     second = mine_task([{**event, "errors": list(reversed(errors))}])
-    assert first == second
+    assert [(row["text"], row["parents"]) for row in first["exceptions"]] == [
+        (row["text"], row["parents"]) for row in second["exceptions"]]
+    assert first["exceptions"][0]["text"] == "ValueError: alpha failure"
 
 
 def test_number_normalization_merges_only_when_enabled():
     events = [{"journal": "a", "parent_id": str(i), "errors": [
         f"RuntimeError: expected input to have {expected} channels but got {actual} channels instead"
     ]} for i, (expected, actual) in enumerate([(3, 1), (64, 32)])]
+    events[0]["errors"] *= 2
     exact = mine_task(events)
     normalized = mine_task(events, normalize_numbers=True)
-    assert len(exact["all_exception_signatures"]) == 2
-    assert all(row["parents"] == 1 for row in exact["all_exception_signatures"])
-    assert len(normalized["all_exception_signatures"]) == 1
-    assert normalized["all_exception_signatures"][0]["parents"] == 2
-    assert any("3 channels" in row["text"] for row in exact["raw_ngrams"])
-    assert any("64 channels" in row["text"] for row in exact["raw_ngrams"])
-    assert any("NUM channels" in row["text"] for row in normalized["raw_ngrams"])
+    assert len(exact["exceptions"]) == 2
+    assert all(row["parents"] == 1 for row in exact["exceptions"])
+    assert len(normalized["exceptions"]) == 1
+    assert normalized["exceptions"][0]["parents"] == 2
+    assert exact["exceptions"][0]["text"] == events[0]["errors"][0]
+    assert normalized["exceptions"][0]["text"] == (
+        "RuntimeError: expected input to have NUM channels but got NUM channels instead")
 
 
 @pytest.mark.parametrize("normalize_numbers", [False, True])
-def test_spec_validation_uses_mining_number_setting(tmp_path, normalize_numbers):
+def test_spec_validation_matches_original_errors_with_either_number_setting(tmp_path, normalize_numbers):
     spec = next(spec for spec in BUG_SPECS if spec.id == "tgs_channel_mismatch")
-    if not normalize_numbers:
-        spec = replace(spec, discovery_ngram="channels but got 1 channels instead")
     batch = tmp_path / "source"
     error = "RuntimeError: expected input to have 3 channels, but got 1 channels instead"
     write_journal(batch / spec.task / "run" / "json" / "JOURNAL.jsonl", [
         node(0), node(1, "draft", [0], output=error), node(2, "debug", [1]),
     ])
-    mine_batch(batch, tmp_path / "mining", [spec.task], normalize_numbers=normalize_numbers)
+    # The selected bug is outside the displayed top entry but still in the corpus.
+    for step in (3, 4):
+        with (batch / spec.task / "run" / "json" / "JOURNAL.jsonl").open("a") as handle:
+            handle.write(json.dumps({"data": node(step, "draft" if step == 3 else "debug",
+                                                   [0] if step == 3 else [3],
+                                                   output="AttributeError: common error")}) + "\n")
+    mine_batch(batch, tmp_path / "mining", [spec.task], top=1, normalize_numbers=normalize_numbers)
     manifest = json.loads((tmp_path / "mining" / "mining.json").read_text())
     assert manifest["parameters"]["normalize_numbers"] is normalize_numbers
+    assert len(manifest["tasks"][spec.task]["exceptions"]) == 1
+    assert manifest["tasks"][spec.task]["exceptions"][0]["text"] == "AttributeError: common error"
     catalog = make_specs(tmp_path / "mining", [spec], tmp_path / "specs")
-    assert catalog[0].discovery_ngram == spec.discovery_ngram
+    assert catalog[0].error_patterns == spec.error_patterns

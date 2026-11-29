@@ -1,0 +1,79 @@
+[
+  {
+    "id": "chaii_fast_tokenizer",
+    "task": "chaii-hindi-and-tamil-question-answering",
+    "title": "Python tokenizer 不支持 offset mapping",
+    "discovery_batch": "1112",
+    "error_patterns": [
+      "NotImplementedError:.*return_offsets?_mapping.*not available.*Python tokenizers"
+    ],
+    "identifier_patterns": [
+      "\\buse_fast\\b|\\b\\w*TokenizerFast\\b"
+    ],
+    "description_patterns": [
+      "(?i)\\bfast[ -]+(?:tokenizers?|tokenization)\\b"
+    ]
+  },
+  {
+    "id": "tgs_channel_mismatch",
+    "task": "tgs-salt-identification-challenge",
+    "title": "卷积输入通道数与权重不匹配",
+    "discovery_batch": "1113",
+    "error_patterns": [
+      "RuntimeError:.*expected input.*to have \\d+ channels,? but got \\d+ channels instead"
+    ],
+    "identifier_patterns": [
+      "\\bin_channels\\b|\\bout_channels\\b"
+    ],
+    "description_patterns": [
+      "(?i)\\bchannel\\w* (?:mismatch|dimension|count)",
+      "(?i)\\b(?:match|mismatch|correct)\\w* (?:the )?(?:input )?channels?\\b"
+    ]
+  },
+  {
+    "id": "tgs_bce_shape",
+    "task": "tgs-salt-identification-challenge",
+    "title": "BCE 预测与 target 的形状不一致",
+    "discovery_batch": "1113",
+    "error_patterns": [
+      "ValueError: Target size .*must be the same as input size"
+    ],
+    "identifier_patterns": [
+      "\\b(?:un)?squeeze\\s*\\("
+    ],
+    "description_patterns": [
+      "(?i)\\b(?:shape|dimension)\\w* mismatch\\b",
+      "(?i)\\b(?:predictions?|pred|logits|output|targets?|masks?)\\b[^\\n.]{0,100}\\b(?:same|match)\\w*\\b[^\\n.]{0,60}\\bshape\\b"
+    ]
+  },
+  {
+    "id": "dog_random_erasing_pil",
+    "task": "dog-breed-identification",
+    "title": "RandomErasing 在 ToTensor 前收到 PIL Image",
+    "discovery_batch": "1115",
+    "error_patterns": [
+      "AttributeError: ['\\\"]Image['\\\"] object has no attribute ['\\\"]shape['\\\"]"
+    ],
+    "identifier_patterns": [
+      "\\bRandomErasing\\b"
+    ],
+    "description_patterns": [
+      "(?i)\\b(?:erasing|erase)\\b[^\\n.]{0,100}\\b(?:tensor|pil)\\b"
+    ]
+  },
+  {
+    "id": "tfqa_cuda_total_mem",
+    "task": "tensorflow2-question-answering",
+    "title": "CUDA 属性误写 total_mem，正确为 total_memory",
+    "discovery_batch": "1111",
+    "error_patterns": [
+      "AttributeError:.*(?:CudaDeviceProperties|cuda.*properties).*has no attribute ['\\\"]total_mem['\\\"]"
+    ],
+    "identifier_patterns": [
+      "\\btotal_mem(?:ory)?\\b"
+    ],
+    "description_patterns": [
+      "(?i)\\b(?:gpu|cuda)\\b[^\\n.]{0,80}\\bmemory (?:attribute|property)\\b"
+    ]
+  }
+]

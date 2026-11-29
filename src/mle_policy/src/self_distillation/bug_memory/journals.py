@@ -1,11 +1,7 @@
-"""Read journal topology and retain root drafts plus their descendant debug evidence."""
+"""Read every explicitly buggy journal node with its own completion and execution output."""
 
-import hashlib
 import json
 import re
-from pathlib import Path
-
-from ..chaii_test.evaluation import split_message
 
 TASKS = (
     "chaii-hindi-and-tamil-question-answering", "tgs-salt-identification-challenge",
@@ -44,7 +40,7 @@ def discover(batch, tasks=TASKS):
                    if re.fullmatch(re.escape(task) + r"(?:-\d+)?", relative.parts[0])]
         if len(matches) == 1:
             task = matches[0]
-            variant = next(p for p in relative.parts if re.fullmatch(re.escape(task) + r"(?:-\d+)?", p))
+            variant = relative.parts[0]
             yield path, {"task": task, "batch": batch.name, "variant": variant}
 
 
@@ -63,97 +59,36 @@ def read_nodes(path):
     return nodes
 
 
-def terminal(node):
-    return node.get("term_out") or "".join(node.get("_term_out") or [])
-
-
-def completion(node):
-    calls = node.get("operators_metrics") or []
-    return calls[0] if calls else {}
-
-
-def extract_journal(path, group, mode="thinking"):
-    """Resolve ancestry in journal order, before later records can reuse a step.
-
-    Debug events include descendants through improve operations as well as pure
-    debug chains. Direct draft failures are separately marked for counting.
-    """
+def extract_journal(path, group):
+    """Select is_buggy=True nodes, including terminal failures with no children."""
     nodes = read_nodes(path)
     journal = str(path.resolve())
-    config_path = path.parent.parent / "dojo_config.json"
-    config = json.loads(config_path.read_text()) if config_path.exists() else {}
-    llm = config.get("solver", {}).get("operators", {}).get("draft", {}).get("llm", {})
-    seed = re.search(r"_seed_(\d+)", path.parent.parent.name)
-    common = {
-        **group, "journal": journal, "run": path.parent.parent.name,
-        "seed": int(seed.group(1)) if seed else None,
-        "run_group": path.parent.parent.parent.name,
-        "model_id": llm.get("client", {}).get("model_id"),
-        "generation_kwargs": llm.get("generation_kwargs"),
-    }
-    by_step = {}
-    roots_by_step = {}
-    drafts = []
-    events = []
-    duplicates = []
-    unresolved = []
+    buggy_nodes = []
     seen_ids = set()
     for node in nodes:
-        step = node["step"]
         node_id = node["id"]
-        parents = node.get("parents") or []
-        operation = (node.get("operators_used") or [None])[0]
-        if step in by_step:
-            duplicates.append({"step": step, "line": node["journal_line"],
-                               "previous_id": by_step[step]["id"], "node_id": node_id})
         if node_id in seen_ids:
             raise ValueError(f"Repeated node id {node_id} in {path}; inspect journal before counting")
         seen_ids.add(node_id)
-        ancestors = set()
-        for parent in parents:
-            if parent not in by_step:
-                unresolved.append({"step": step, "parent_step": parent})
-            ancestors.update(roots_by_step.get(parent, set()))
-        if parents == [0] and operation == "draft":
-            ancestors = {node_id}
-            call = completion(node)
-            text = call.get("completion_text")
-            prompt = call.get("prompt_messages")
-            output = terminal(node)
-            drafts.append({
-                **common, "node_id": node_id, "step": step, "line": node["journal_line"],
-                "completion_text": text, "code": node.get("code"), "errors": error_lines(output),
-                "execution_observed": bool(output.strip()), "exit_code": node.get("exit_code"),
-                "is_buggy": node.get("is_buggy"), "usage": call.get("usage") or {},
-                "prompt_sha256": hashlib.sha256(json.dumps(prompt, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-                if prompt else None,
-            })
-        elif operation == "debug" and ancestors:
-            text = completion(node).get("completion_text") or ""
-            reasoning, answer, _, _ = split_message({"content": text}, mode)
-            for parent_step in parents:
-                parent = by_step.get(parent_step)
-                if parent is None:
-                    continue
-                output = terminal(parent)
-                events.append({
-                    **common, "debug_id": node_id, "debug_step": step, "debug_line": node["journal_line"],
-                    "parent_id": parent["id"], "parent_step": parent_step,
-                    "parent_line": parent["journal_line"], "draft_ids": sorted(roots_by_step.get(parent_step, set())),
-                    "direct_draft": (parent.get("operators_used") or [None])[0] == "draft"
-                    and parent.get("parents") == [0],
-                    "errors": error_lines(output), "debug_reasoning": reasoning or answer,
-                    "execution_excerpt": output[-1800:],
-                })
-        by_step[step] = node
-        roots_by_step[step] = ancestors
-    return {**common, "drafts": drafts, "debug_events": events,
-            "node_count": len(nodes), "duplicate_steps": duplicates, "unresolved_parents": unresolved}
+        # Journals mark the empty initial placeholder as buggy too.
+        if node.get("is_buggy") is not True or not node.get("operators_used"):
+            continue
+        output = node.get("term_out") or "".join(node.get("_term_out") or [])
+        calls = node.get("operators_metrics") or []
+        buggy_nodes.append({
+            **group, "journal": journal, "node_id": node_id,
+            "step": node["step"], "line": node["journal_line"],
+            "operation": node["operators_used"][0],
+            "completion_text": calls[0].get("completion_text") if calls else None,
+            "code": node.get("code"), "errors": error_lines(output),
+            "execution_observed": bool(output.strip()), "execution_output": output,
+        })
+    return {**group, "journal": journal, "node_count": len(nodes), "buggy_nodes": buggy_nodes}
 
 
-def read_batch(batch, tasks=TASKS, mode="thinking"):
-    """Read only task directories directly inside the explicitly selected batch."""
-    runs = [extract_journal(path, group, mode) for path, group in discover(batch, tasks)]
+def read_batch(batch, tasks=TASKS):
+    """Read task directories directly inside the explicitly selected batch."""
+    runs = [extract_journal(path, group) for path, group in discover(batch, tasks)]
     if not runs:
         raise ValueError(f"No matching journals in batch {batch}")
     return runs

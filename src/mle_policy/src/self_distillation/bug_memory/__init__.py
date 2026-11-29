@@ -1,1 +1,1 @@
-"""Discover repeated debug failures and evaluate knowledge retained in root drafts."""
+"""Discover exceptions and evaluate bug specs across all buggy journal nodes."""

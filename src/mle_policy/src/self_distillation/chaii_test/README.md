@@ -170,6 +170,7 @@ Journal 未记录 API `finish_reason`，因此 `premature_stop` 和 `truncated` 
 ## 9. 多任务 bug / 知识评测
 
 [bug_memory](../bug_memory/README.md) 将 CHAIi fast tokenizer 与 TGS Salt、Dog Breed、TFQA
-放到同一套离线流程：分别通过 `mine_batch` 对指定 batch 找候选、`make_specs` 制作检测规则、
-`evaluate_batch` 对指定 batch 应用规则，统计所有 `parents == [0]` 的 draft 中的知识文本、代码结构与实际报错。
-三个入口复用本目录的 think / code 解析和比例统计。
+放到同一套离线流程：通过 `mine_batch` 对指定 batch 取每个任务前三个异常并自动生成规则 JSON，
+知识匹配规则可由人工或 LLM 结合代码、思考补充，
+再用 `evaluate_batch` 对指定 batch 应用规则，统计所有 `is_buggy == true` 节点自身输出中的知识文本、最终代码中的正则命中与实际报错。
+评测复用本目录的 think / code 解析和比例统计。

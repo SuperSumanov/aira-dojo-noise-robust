@@ -11,6 +11,23 @@ description: 在 cc_s1155173938 的训练环境中，用已收集的 MLE journal
 
 ## 1. 确定这一轮的参数和状态
 
+两张 H200 的新轮次可从仓库根目录用统一入口启动：
+
+```bash
+bash src/mle_policy/scripts/workflow/grpo_opsd/run.sh \
+  "$INPUT_ROOT" "$INITIAL_ADAPTER" "$OUTPUT_ROOT" "$LOG_DIR" "$SCRATCH_DIR"
+```
+
+`LOG_DIR` 用本轮的新日志目录，`SCRATCH_DIR` 用本节点的 SSD 目录（容器映射为 `/tmp`）。
+输入、adapter、输出和日志放在容器可见的共享目录。入口沿用 1128 的双 H200 配置；
+其他卡型或需要从阶段中途恢复时，使用下文的分阶段命令。
+
+入口将本轮参数写入 `run.args`，在 `status.md` 记录阶段。流程返回非零时，入口启动一次
+`codex exec`，让它按本文和本轮日志定位问题并在权限与 allocation 允许时恢复。排障输出在
+`codex_triage.log`，入口保留原训练退出码。在无人值守前确认节点上的 Codex 已登录，且其工作区权限
+足以处理计划中的故障。本入口依赖父进程收到退出码；进程一直不退出，或 Slurm 同时杀掉训练和入口，
+需要 allocation 外的监控才能覆盖。
+
 从仓库根目录开始，读取根目录 `AGENTS.md` 和将使用的脚本。下面的路径以实际脚本为准，
 运行时确认版本；本文记录的是 2026-11-20 核对过的行为。
 

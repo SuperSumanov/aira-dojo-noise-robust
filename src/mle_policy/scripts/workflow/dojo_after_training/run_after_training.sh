@@ -4,14 +4,14 @@ set -Eeuo pipefail
 # Run the post-training workflow without assuming a fixed number of steps.
 # Usage: run_after_training.sh <training-log> <run-root> <output-name> [issue-suffix]
 # Example (run from the repository root):
-# bash src/mle_policy/scripts/workflow/run_after_training.sh \
+# bash src/mle_policy/scripts/workflow/dojo_after_training/run_after_training.sh \
 #   src/verl/logs/mle_policy/grpo-offline-qwen3_8-27b-thinking-continue-step70-20261017_212344.log \
 #   /auxstore/cse/ssd/s1155173938/GRPO-mle-policy-offline/GRPO-offline-Qwen3.8-27B-thinking-continue-step70-bsz124-lr1e-6 \
 #   qwen3_8_27b_grpo_20261017_auto_step_final \
 #   20261017-auto
 
 REPO=/auxstore/cse/d10/data/s1155173938/aira-dojo-noise-robust
-WORKFLOW="$REPO/src/mle_policy/scripts/workflow"
+WORKFLOW="$REPO/src/mle_policy/scripts/workflow/dojo_after_training"
 VERL="$REPO/src/verl"
 IMAGE=/auxstore/cse/d10/data/s1155173938/singularity_images/verl_vllm.sif
 LOG_REL=${1:?training log path is required}

@@ -22,11 +22,13 @@ bash src/mle_policy/scripts/workflow/grpo_opsd/run.sh \
 输入、adapter、输出和日志放在容器可见的共享目录。入口沿用 1128 的双 H200 配置；
 其他卡型或需要从阶段中途恢复时，使用下文的分阶段命令。
 
-入口将本轮参数写入 `run.args`，在 `status.md` 记录阶段。流程返回非零时，入口启动一次
-`codex exec`，让它按本文和本轮日志定位问题并在权限与 allocation 允许时恢复。排障输出在
-`codex_triage.log`，入口保留原训练退出码。在无人值守前确认节点上的 Codex 已登录，且其工作区权限
-足以处理计划中的故障。本入口依赖父进程收到退出码；进程一直不退出，或 Slurm 同时杀掉训练和入口，
-需要 allocation 外的监控才能覆盖。
+入口将本轮参数写入 `run.args`，在 `status.md` 记录阶段。**无人值守默认开启自动修复**：首次启动时
+不设置 `GRPO_OPSD_TRIAGE_ACTIVE=1`（该值只用于防止排障递归）。流程返回非零时，在当前 GPU allocation
+内启动一次全访问、无交互审批的 `codex exec`，读取本轮日志、定位代码异常，并从最近可靠阶段续跑。
+启动前用同样的权限模式实测 Codex 能在日志目录执行一次小文件写入；单查登录状态不够。
+排障输出在 `codex_triage.log`，触发次数在 `auto_repair.count`。恢复后须通过验包和 SHA256 核对，
+入口才返回成功，串行下一轮才启动；未恢复则保留原训练退出码。范围是进程报错退出，
+不处理节点掉线、allocation 到期或无退出的卡死，不提交 CPU 监控作业。
 
 从仓库根目录开始，读取根目录 `AGENTS.md` 和将使用的脚本。下面的路径以实际脚本为准，
 运行时确认版本；本文记录的是 2026-11-20 核对过的行为。
@@ -307,6 +309,7 @@ singularity exec --nv --cleanenv \
     python -m vllm.entrypoints.openai.api_server \
       --model Qwen/Qwen3.8-27B \
       --served-model-name qwen3.8-27b \
+      --reasoning-parser qwen3 \
       --tensor-parallel-size 2 \
       --max-model-len 131072 \
       --max-num-seqs 64 \
@@ -346,6 +349,7 @@ python -m my_recipes.mle_opsd.build_dataset \
 因此显式设置上述本地服务 key，避免继承源 journal 的远端凭据。
 
 优先使用并发32；出现显存、超时或服务负载问题时，降为16并沿用同一缓存继续生成。
+若日志报 `'hint' is a required property`，先核对服务启动参数是否包含 `--reasoning-parser qwen3`，让服务区分思考和最终回答。修正后沿用原 `pairs.jsonl` 补跑缺项，直到复查显示 `extracting 0 hints`。TGS 1204 用这一步从 1114 条补齐到 1117 条，无需重跑 GRPO。
 记录吞吐、排队和错误率；输入或结构校验错误应定位具体样本。
 KV cache 不足时先降低服务并发/`max-num-seqs`；确需减少 131072 上限时先测实际提炼输入长度。
 
@@ -455,6 +459,7 @@ prune 脚本移除 vLLM 不支持的视觉塔 LoRA 张量，产物为 `lora_adap
 压缩包只包含后者，检查归档路径、config 和 safetensors，并在临时目录解包验证张量可读取。
 
 最后更新 status.md，交付：输入和任务、初始 adapter、两阶段实际样本数/步数/耗时、
-使用的 GPU 和调整参数、故障修复、最终两个 adapter 的绝对路径、tar.gz 大小和 SHA256、日志路径。
+使用的 GPU 和调整参数、每轮自动修复触发次数（包括 0 次）、触发阶段和结果、最终两个 adapter 的绝对路径、
+tar.gz 大小和 SHA256、日志路径。内置重试不计入 Codex 自动修复次数。
 确认本轮进程结束，保留尚需排查的 checkpoint，其余已导出的大文件按空间需要清理。
 完成标准是压缩包验证成功并交给用户安排发布。

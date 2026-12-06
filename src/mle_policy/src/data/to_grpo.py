@@ -72,6 +72,38 @@ def group_advantages(rewards: list[float], norm_by_std: bool) -> list[float]:
     return [(reward - mean) / std for reward in rewards]
 
 
+def prepare_group_rewards(
+    members: list[dict[str, Any]],
+    reward_field: str,
+    unresolved_reward: float | None,
+    reward_clip: tuple[float, float] | None,
+) -> tuple[list[float] | None, str | None, int]:
+    """Return training rewards in member order, a skip reason, and the clip count."""
+    if len(members) < 2:
+        return None, "too_few_members", 0
+    scored = {
+        member["sample_id"]: member[reward_field]
+        for member in members
+        if member[reward_field] is not None
+    }
+    if not scored:
+        return None, "nothing_runnable", 0
+    clipped = 0
+    if reward_clip is not None:
+        low, high = reward_clip
+        for sample_id, reward in scored.items():
+            bounded = min(max(reward, low), high)
+            clipped += bounded != reward
+            scored[sample_id] = bounded
+    floor = unresolved_reward if unresolved_reward is not None else min(scored.values()) - UNRESOLVED_REWARD_GAP
+    rewards = [scored.get(member["sample_id"], floor) for member in members]
+    if not all(math.isfinite(reward) for reward in rewards):
+        return None, "non_finite_reward", clipped
+    if max(rewards) - min(rewards) < MIN_REWARD_SPREAD:
+        return None, "no_contrast", clipped
+    return rewards, None, clipped
+
+
 def to_grpo(
     dataset_dir: Path,
     output_dir: Path,
@@ -99,42 +131,13 @@ def to_grpo(
     plan: dict[str, dict[str, Any]] = {}
     skipped = {"too_few_members": 0, "nothing_runnable": 0, "non_finite_reward": 0, "no_contrast": 0}
     clipped_episodes = 0
+    reward_field = "episode_metric_reward" if use_metric_reward else "episode_reward"
     for group in groups:
         members = eligible_members(group, operators)
-        if len(members) < 2:
-            skipped["too_few_members"] += 1
-            continue
-        if use_metric_reward:
-            scored = {
-                member["sample_id"]: member["episode_metric_reward"]
-                for member in members
-                if member["episode_metric_reward"] is not None
-            }
-        else:
-            scored = {
-                member["sample_id"]: member["episode_reward"]
-                for member in members
-                if member["episode_reward"] is not None
-            }
-        if not scored:
-            skipped["nothing_runnable"] += 1
-            continue
-        if reward_clip is not None:
-            low, high = reward_clip
-            for sample_id, reward in scored.items():
-                bounded = min(max(reward, low), high)
-                if bounded != reward:
-                    clipped_episodes += 1
-                scored[sample_id] = bounded
-        floor = unresolved_reward if unresolved_reward is not None else min(scored.values()) - UNRESOLVED_REWARD_GAP
-        group_rewards = [scored.get(member["sample_id"], floor) for member in members]
-        # One NaN reward would make the group mean/std NaN and poison every
-        # advantage in the group, so drop the group instead of writing it.
-        if not all(math.isfinite(reward) for reward in group_rewards):
-            skipped["non_finite_reward"] += 1
-            continue
-        if max(group_rewards) - min(group_rewards) < MIN_REWARD_SPREAD:
-            skipped["no_contrast"] += 1
+        group_rewards, reason, clipped = prepare_group_rewards(members, reward_field, unresolved_reward, reward_clip)
+        clipped_episodes += clipped
+        if reason is not None:
+            skipped[reason] += 1
             continue
         plan[group["group_id"]] = {
             "members": members,

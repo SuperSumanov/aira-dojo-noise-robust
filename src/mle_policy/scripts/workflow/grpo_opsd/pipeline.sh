@@ -125,6 +125,7 @@ setsid singularity exec --nv --cleanenv "${compat[@]}" \
     --env VLLM_WORKER_MULTIPROC_METHOD=spawn,HF_HUB_OFFLINE=1,PYTHONPATH="$workflow" \
     -B "$base:$base" "$base/singularity_images/verl_vllm.sif" \
     python -m vllm.entrypoints.openai.api_server --model "$model" --served-model-name qwen3.8-27b \
+    --reasoning-parser qwen3 \
     --disable-custom-all-reduce --tensor-parallel-size "$nproc" --max-model-len 131072 --max-num-seqs 32 --gpu-memory-utilization 0.95 \
     --host 127.0.0.1 --port "$port" --api-key "$key" > "$log/hindsight_server.log" 2>&1 &
 server=$!

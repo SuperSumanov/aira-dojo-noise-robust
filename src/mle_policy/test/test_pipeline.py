@@ -38,6 +38,21 @@ def test_groups_never_cross_batches(tmp_path, node_builder, run_writer):
     assert one[0]["group_id"] != two[0]["group_id"]
 
 
+def test_parent_episode_link_folds_debug_and_omits_initial_node(tmp_path, node_builder, run_writer):
+    batch = tmp_path / "batch"
+    run_writer(batch, "run", [
+        node_builder(0, calls=[], buggy=False),
+        node_builder(1, calls=[("draft", "draft", "broken")], buggy=True, parents=(0,)),
+        node_builder(2, calls=[("debug", "debug", "fixed")], buggy=False, score=0.6, parents=(1,)),
+        node_builder(3, calls=[("improve", "improve", "better")], buggy=False, score=0.7, parents=(2,)),
+    ])
+    out = tmp_path / "out"
+    build_batch(batch, out, verbose=False)
+    members = {member["node_step"]: member for group in groupdata.read_groups(out) for member in group["members"]}
+    assert members[1]["parent_episode_id"] is None
+    assert members[3]["parent_episode_id"] == members[1]["episode_id"]
+
+
 def test_episode_is_the_smallest_group_member(tmp_path, node_builder, run_writer):
     run_writer(
         tmp_path / "batch",

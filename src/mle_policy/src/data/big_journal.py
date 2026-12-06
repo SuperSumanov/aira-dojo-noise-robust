@@ -90,6 +90,7 @@ def iter_samples(
     nodes = read_nodes(journal_path)
     episodes = resolve_episodes(nodes)
     by_step = {node["step"]: node for node in nodes}
+    recorded_roots = {episodes[node["step"]]["root_step"] for node in nodes if node.get("operators_metrics")}
     run_id = run_meta["run_id"]
     env_signature = run_meta["env_signature"]
 
@@ -116,6 +117,8 @@ def iter_samples(
         episode_metric_reward = reward_from_score(episode_metric, _recover_metric_info(terminal) if terminal else {})
 
         root = by_step.get(episode["root_step"])
+        parents = root.get("parents") or []
+        parent = episodes[parents[0]]["root_step"] if parents else None
         root_calls = (root or {}).get("operators_metrics") or []
         root_messages = root_calls[0].get("prompt_messages") if root_calls else None
         if not isinstance(root_messages, list) or not root_messages:
@@ -169,6 +172,11 @@ def iter_samples(
                 "node_metric": validation_metric,
                 "node_reward": reward_from_score(node_score, metric_info),
                 "episode_id": stable_id(run_id, f"episode-{episode['root_step']}"),
+                "parent_episode_id": (
+                    stable_id(run_id, f"episode-{parent}")
+                    if parent is not None and (parent in recorded_roots or by_step[parent].get("parents"))
+                    else None
+                ),
                 "episode_root_step": episode["root_step"],
                 "episode_terminal_step": terminal_step,
                 "steps_to_terminal": episode["steps_to_terminal"],
@@ -209,6 +217,7 @@ def iter_episodes(
             episode_id,
             {
                 "episode_id": episode_id,
+                "parent_episode_id": sample["parent_episode_id"],
                 "group_id": sample["group_id"],
                 "task": sample["task"],
                 "batch": sample["batch"],

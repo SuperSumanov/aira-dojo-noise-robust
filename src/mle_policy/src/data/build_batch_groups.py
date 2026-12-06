@@ -138,6 +138,7 @@ def build_batch(
                         "run_dir": episode["run_dir"],
                         "node_step": episode["episode_root_step"],
                         "episode_id": episode_id,
+                        "parent_episode_id": None if run_level else episode["parent_episode_id"],
                         "node_has_result": episode["root_node_has_result"],
                         "node_reward": episode["root_node_reward"],
                         "episode_resolved": episode["episode_resolved"],

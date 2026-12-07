@@ -96,7 +96,7 @@ python -m dojo.main_runner_job_array \
 - 多任务：`'benchmark.tasks=[chaii-hindi-and-tamil-question-answering,tgs-salt-identification-challenge,dog-breed-identification,tensorflow2-question-answering]'`，每个任务读取自己的 v1。
 - 单 seed：`'vars.metadata.seed=[1]'`；使用新数据版本：`benchmark.warmup_version=v2`。
 - 保留 Greedy：`solver=mlebench/warmup_greedy`，同时去掉 MCTS 专用的 `solver.num_children` 参数。
-- 切换模型：一起覆盖 analyze/debug/draft/improve 的 client。模型专用的 generation kwargs 也需要与实验配置保持一致。
+- 切换模型：覆盖 debug/draft/improve 的 client，但analyze建议锚定在`litellm_qwen3.8-27b`，以免metric训练导致更宽松的cv-warmup gap。
 
 ## 4. 结果和回归检查
 

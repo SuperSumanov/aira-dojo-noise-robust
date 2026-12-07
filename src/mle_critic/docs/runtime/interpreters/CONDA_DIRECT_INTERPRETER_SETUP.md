@@ -547,7 +547,8 @@ PEP 668 是防误操作保险，不是权限隔离。pip 的 `--break-system-pac
 `PIP_BREAK_SYSTEM_PACKAGES=1` 和某些 `--target` 安装可以绕过它，Conda/Mamba 也不读取该 marker；
 而且以环境所有者身份运行的代码可以删除 marker。因此还应应用
 [forbid_agent_package_installation.patch](../../../patches/forbid_agent_package_installation.patch)，让生成代码的
-prompt 明确禁止通过 pip、Conda、subprocess、vendoring 或 workspace-local `--target` 安装依赖。
+prompt 明确禁止通过 pip、Conda、subprocess、vendoring 或 workspace-local `--target` 安装依赖；
+它同时说明 prompt 中的包清单只是常用包的代表，未列出的包应先尝试 import。
 
 应用 prompt patch：
 

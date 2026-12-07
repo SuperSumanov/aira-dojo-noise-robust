@@ -28,19 +28,5 @@ use_complexity: ??? # Whether to consider complexity differences in prompts - on
 
 
 
-# --- Environment Configuration ---
 execution_timeout: 14400 # Specifies the timeout for the interpreter (decreased from 32400)
 time_limit_secs: 86400
-# List of Python packages available for execution
-available_packages:
-  - numpy                  # Numerical computing library
-  - pandas                 # Data analysis and manipulation tool
-  - scikit-learn           # Machine learning library
-  - statsmodels            # Statistical modeling and econometrics
-  - xgboost                # Gradient boosting for structured data
-  - lightgbm               # Efficient gradient boosting framework
-  - torch                  # PyTorch deep learning framework
-  - torchvision            # Image processing utilities for PyTorch
-  - torch-geometric        # Graph neural network processing with PyTorch
-  - bayesian-optimization  # Bayesian optimization tools
-  - timm                   # PyTorch image models collection

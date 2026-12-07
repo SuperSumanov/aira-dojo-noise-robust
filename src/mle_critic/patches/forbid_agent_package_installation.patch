@@ -1,54 +1,151 @@
+diff --git a/src/dojo/configs/solver/operators/mlebench/aide_operators/crossover.yaml b/src/dojo/configs/solver/operators/mlebench/aide_operators/crossover.yaml
+index b8958d9..18158d3 100644
+--- a/src/dojo/configs/solver/operators/mlebench/aide_operators/crossover.yaml
++++ b/src/dojo/configs/solver/operators/mlebench/aide_operators/crossover.yaml
+@@ -67,6 +67,8 @@ crossover:
+       REMEMBER THE ./submission.csv FILE!!!!! The correct directory is important too.
+       The evaluation should be based on 5-fold cross-validation but only if that's an appropriate evaluation for the task at hand.
+ 
++      Most common ML, data, image, and NLP base packages are preinstalled. Before concluding that an unlisted package is unavailable, first try importing it in the existing interpreter.
++
+       {% if other_remarks %}
+       # Other Remarks:
+       {{other_remarks}}
+diff --git a/src/dojo/configs/solver/operators/mlebench/aide_operators/debug.yaml b/src/dojo/configs/solver/operators/mlebench/aide_operators/debug.yaml
+index f2c4396..51d3e9e 100644
+--- a/src/dojo/configs/solver/operators/mlebench/aide_operators/debug.yaml
++++ b/src/dojo/configs/solver/operators/mlebench/aide_operators/debug.yaml
+@@ -63,6 +63,8 @@ debug:
+       # Data Overview:
+       {{data_overview}}
+ 
++      Most common ML, data, image, and NLP base packages are preinstalled. Before concluding that an unlisted package is unavailable, first try importing it in the existing interpreter.
++
+       # Other remarks
+       - Huggingface is set to OFFLINE mode by default. If you firmly believe that the issue is not having the requested model in the cache, please set it to ONLINE mode by setting both the environment variables `HF_HUB_OFFLINE=0` and `TRANSFORMERS_OFFLINE=0` on top of your code, by importing and using `os.environ[...] = ...`.
+       - Do not set/force Huggingface to OFFLINE mode as that will NOT fix any issue.
 diff --git a/src/dojo/configs/solver/operators/mlebench/aide_operators/draft.yaml b/src/dojo/configs/solver/operators/mlebench/aide_operators/draft.yaml
+index 6d6411f..3f21a67 100644
 --- a/src/dojo/configs/solver/operators/mlebench/aide_operators/draft.yaml
 +++ b/src/dojo/configs/solver/operators/mlebench/aide_operators/draft.yaml
-@@ -62,5 +62,5 @@ system_message_prompt_template:
+@@ -60,7 +60,7 @@ draft:
+       The evaluation should be based on 5-fold cross-validation but only if that's an appropriate evaluation for the task at hand.
+ 
        ## Environment:
 -      You have access to Python and the following packages (already installed): {{packages}}. Feel free to use additional libraries that fit the problem.
-+      You have access to Python and the following packages (already installed): {{packages}}. Use only these installed packages; do not install, download, vendor, or otherwise add Python packages or system dependencies (including via `pip`, `conda`, `apt`, `subprocess`, or `pip --target`).
++      You have access to Python and the following commonly used base packages (already installed): {{packages}}. This list is representative rather than exhaustive; other installed packages and transitive dependencies may also be available. If an approach needs an unlisted package, first try importing it in the existing interpreter before concluding that it is unavailable. Do not install, download, vendor, or otherwise add Python packages or system dependencies (including via `pip`, `conda`, `apt`, `subprocess`, or `pip --target`).
  
        # Data Overview:
        {{data_overview}}
+diff --git a/src/dojo/configs/solver/operators/mlebench/aide_operators/improve.yaml b/src/dojo/configs/solver/operators/mlebench/aide_operators/improve.yaml
+index af7f4f5..6d87240 100644
+--- a/src/dojo/configs/solver/operators/mlebench/aide_operators/improve.yaml
++++ b/src/dojo/configs/solver/operators/mlebench/aide_operators/improve.yaml
+@@ -63,6 +63,8 @@ improve:
+       REMEMBER THE ./submission.csv FILE!!!!! The correct directory is important too.
+       The evaluation should be based on 5-fold cross-validation but only if that's an appropriate evaluation for the task at hand.
+ 
++      Most common ML, data, image, and NLP base packages are preinstalled. Before concluding that an unlisted package is unavailable, first try importing it in the existing interpreter.
++
+       {% if other_remarks %}
+       # Other Remarks:
+       {{other_remarks}}
 diff --git a/src/dojo/configs/solver/operators/mlebench/aira_operators/crossover.yaml b/src/dojo/configs/solver/operators/mlebench/aira_operators/crossover.yaml
+index 01222cd..ad58701 100644
 --- a/src/dojo/configs/solver/operators/mlebench/aira_operators/crossover.yaml
 +++ b/src/dojo/configs/solver/operators/mlebench/aira_operators/crossover.yaml
-@@ -67,5 +67,5 @@ system_message_prompt_template:
+@@ -66,7 +66,7 @@ crossover:
+ 
        **DATA**: The data is already prepared and available in the read-only `./data` directory. Do not make another full copy or cache, otherwise you will overflow the allocated disk space. You should not unzip any files.
  
 -      **COMPUTE**: You have access to {{hardware}} with the appropriate drivers, and the following packages installed: {{packages}}. If you need to, feel free to use additional libraries that fit the problem.
-+      **COMPUTE**: You have access to {{hardware}} with the appropriate drivers, and the following packages installed: {{packages}}. Use only these installed packages; do not install, download, vendor, or otherwise add Python packages or system dependencies (including via `pip`, `conda`, `apt`, `subprocess`, or `pip --target`).
++      **COMPUTE**: You have access to {{hardware}} with the appropriate drivers. The following commonly used base packages are already installed: {{packages}}. This is a representative, non-exhaustive inventory; other installed packages and transitive dependencies may also be available. If an approach needs an unlisted package, first try importing it in the existing interpreter before concluding that it is unavailable. Do not install, download, vendor, or otherwise add Python packages or system dependencies (including via `pip`, `conda`, `apt`, `subprocess`, or `pip --target`).
  
        Start by making sure you understand the task, the provided solutions, the data and compute resources, and your proposed crossover idea. Then, generate a detailed internal implementation plan that will structure and guide you step-by-step through the implementation process. Make sure to reflect on the plan to ensure that the implementation is efficient, faithful to the crossover idea, and that all requirements (e.g., the evaluation score is printed, the submission file follows the correct format and is saved in the correct location, etc.) are satisfied.
+ 
 diff --git a/src/dojo/configs/solver/operators/mlebench/aira_operators/debug.yaml b/src/dojo/configs/solver/operators/mlebench/aira_operators/debug.yaml
+index dd22e58..a9f87c4 100644
 --- a/src/dojo/configs/solver/operators/mlebench/aira_operators/debug.yaml
 +++ b/src/dojo/configs/solver/operators/mlebench/aira_operators/debug.yaml
-@@ -47,7 +47,7 @@ system_message_prompt_template:
+@@ -47,7 +47,8 @@ debug:
        # Compute Environment:
        - Hardware: {{hardware}}
        - Available Packages: {{packages}}
 -      - Additional libraries allowed as needed.
-+      - Package policy: use only the listed packages; do not install, download, vendor, or otherwise add Python packages or system dependencies (including via `pip`, `conda`, `apt`, `subprocess`, or `pip --target`).
++      - Package availability: the list is representative, not exhaustive. Most common ML, data, image, and NLP libraries are preinstalled; first try importing an unlisted package before concluding that it is unavailable.
++      - Package policy: do not install, download, vendor, or otherwise add Python packages or system dependencies (including via `pip`, `conda`, `apt`, `subprocess`, or `pip --target`).
  
        # Instructions:
        - **Do NOT** alter the core method or underlying idea. Only correct existing bugs.
 diff --git a/src/dojo/configs/solver/operators/mlebench/aira_operators/draft.yaml b/src/dojo/configs/solver/operators/mlebench/aira_operators/draft.yaml
+index 519008a..1b77198 100644
 --- a/src/dojo/configs/solver/operators/mlebench/aira_operators/draft.yaml
 +++ b/src/dojo/configs/solver/operators/mlebench/aira_operators/draft.yaml
-@@ -47,6 +47,6 @@ system_message_prompt_template:
+@@ -47,7 +47,7 @@ draft:
        
        **DATA**: The data is already prepared and available in the read-only `./data` directory. Do not make another full copy or cache, otherwise you will overflow the allocated disk space. You should not unzip any files.
        
 -      **COMPUTE**: You have access to {{hardware}} with the appropriate drivers, and the following packages installed: {{packages}}. If you need to, feel free to use additional libraries that fit the problem.
-+      **COMPUTE**: You have access to {{hardware}} with the appropriate drivers, and the following packages installed: {{packages}}. Use only these installed packages; do not install, download, vendor, or otherwise add Python packages or system dependencies (including via `pip`, `conda`, `apt`, `subprocess`, or `pip --target`).
++      **COMPUTE**: You have access to {{hardware}} with the appropriate drivers. The following commonly used base packages are already installed: {{packages}}. This is a representative, non-exhaustive inventory; other installed packages and transitive dependencies may also be available. If an approach needs an unlisted package, first try importing it in the existing interpreter before concluding that it is unavailable. Do not install, download, vendor, or otherwise add Python packages or system dependencies (including via `pip`, `conda`, `apt`, `subprocess`, or `pip --target`).
  
        Consider the previously explored ideas, and make sure the idea you propose considers a DIFFERENT ASPECT OF THE SOLUTION, but keep the EVALUATION CONSISTENT. 
+       Brainstorm about possible approaches and WHY THEY ARE LIKELY TO BE EFFECTIVE AND INCREASE THE PERFORMANCE for the given task, and the available data and compute resources.
 diff --git a/src/dojo/configs/solver/operators/mlebench/aira_operators/improve.yaml b/src/dojo/configs/solver/operators/mlebench/aira_operators/improve.yaml
+index 24744d4..feb0552 100644
 --- a/src/dojo/configs/solver/operators/mlebench/aira_operators/improve.yaml
 +++ b/src/dojo/configs/solver/operators/mlebench/aira_operators/improve.yaml
-@@ -54,6 +54,6 @@ system_message_prompt_template:
+@@ -54,7 +54,7 @@ improve:
        
        **DATA**: The data is already prepared and available in the read-only `./data` directory. Do not make another full copy or cache, otherwise you will overflow the allocated disk space. You should not unzip any files. 
        
 -      **COMPUTE**: You have access to {{hardware}} with the appropriate drivers, and the following packages installed: {{packages}}. If you need to, feel free to use additional libraries that fit the problem.
-+      **COMPUTE**: You have access to {{hardware}} with the appropriate drivers, and the following packages installed: {{packages}}. Use only these installed packages; do not install, download, vendor, or otherwise add Python packages or system dependencies (including via `pip`, `conda`, `apt`, `subprocess`, or `pip --target`).
++      **COMPUTE**: You have access to {{hardware}} with the appropriate drivers. The following commonly used base packages are already installed: {{packages}}. This is a representative, non-exhaustive inventory; other installed packages and transitive dependencies may also be available. If an approach needs an unlisted package, first try importing it in the existing interpreter before concluding that it is unavailable. Do not install, download, vendor, or otherwise add Python packages or system dependencies (including via `pip`, `conda`, `apt`, `subprocess`, or `pip --target`).
  
        Consider the previously explored ideas, and make sure the improvement idea you propose considers a DIFFERENT IMPROVEMENT OF THE SOLUTION, but keep the EVALUATION CONSISTENT. 
+       Brainstorm about possible improvements and WHY THEY ARE LIKELY TO BE EFFECTIVE AND INCREASE THE PERFORMANCE for the given task, and the available data and compute resources.
+diff --git a/src/mle_critic/test/test_package_availability_prompt_guard.py b/src/mle_critic/test/test_package_availability_prompt_guard.py
+new file mode 100644
+index 0000000..d76089f
+--- /dev/null
++++ b/src/mle_critic/test/test_package_availability_prompt_guard.py
+@@ -0,0 +1,40 @@
++from pathlib import Path
++
++
++REPO_ROOT = Path(__file__).resolve().parents[3]
++PROMPT_ROOT = REPO_ROOT / "src/dojo/configs/solver/operators/mlebench"
++CODE_GENERATING_PROMPTS = [
++    PROMPT_ROOT / family / f"{operator}.yaml"
++    for family in ("aira_operators", "aide_operators")
++    for operator in ("draft", "debug", "improve", "crossover")
++]
++PACKAGE_INVENTORY_CLAIMS = (
++    "Most common ML, data, image, and NLP",
++    "commonly used base packages",
++)
++
++
++def test_prompts_describe_package_inventory_as_non_exhaustive() -> None:
++    missing = [
++        str(path)
++        for path in CODE_GENERATING_PROMPTS
++        if not any(claim in path.read_text(encoding="utf-8") for claim in PACKAGE_INVENTORY_CLAIMS)
++    ]
++
++    assert not missing, (
++        "Code-generating prompts must explain that the installed package inventory "
++        f"is representative rather than exhaustive; missing from: {missing}"
++    )
++
++
++def test_prompts_require_import_check_before_concluding_package_is_missing() -> None:
++    missing = [
++        str(path)
++        for path in CODE_GENERATING_PROMPTS
++        if "first try importing" not in path.read_text(encoding="utf-8")
++    ]
++
++    assert not missing, (
++        "Code-generating prompts must tell the agent to try importing an "
++        f"unlisted package before assuming it is unavailable; missing from: {missing}"
++    )

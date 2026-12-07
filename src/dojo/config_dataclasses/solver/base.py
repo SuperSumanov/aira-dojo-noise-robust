@@ -28,15 +28,32 @@ class SolverConfig(BaseConfig):
         default_factory=lambda: [
             "numpy",  # Numerical computing
             "pandas",  # Data manipulation and analysis
+            "scipy",  # Scientific computing
             "scikit-learn",  # Machine learning library
+            "scikit-image",  # Image processing
             "statsmodels",  # Statistical modeling and econometrics
             "xgboost",  # Gradient boosting for structured data
             "lightgbm",  # Efficient gradient boosting framework
+            "catboost",  # Gradient boosting for categorical data
             "torch",  # PyTorch deep learning framework
             "torchvision",  # Image processing utilities for PyTorch
             "torch-geometric",  # Graph-based deep learning with PyTorch
-            "bayesian-optimization",  # Bayesian optimization library
+            "transformers",  # Pretrained transformer models
+            "sentence-transformers",  # Sentence and text embeddings
+            "datasets",  # Hugging Face datasets
             "timm",  # PyTorch image models collection
+            "tensorflow",  # TensorFlow deep learning framework
+            "tf-keras",  # TensorFlow Keras 2 compatibility package
+            "keras",  # Keras deep learning API
+            "pytorch-lightning",  # PyTorch training framework
+            "pillow",  # Image loading and processing (imported as PIL)
+            "opencv-python-headless",  # Computer vision (imported as cv2)
+            "spacy",  # Natural language processing
+            "nltk",  # Natural language processing
+            "gensim",  # Topic modeling and word embeddings
+            "shap",  # Model interpretability
+            "imbalanced-learn",  # Resampling for imbalanced datasets
+            "joblib",  # Parallel processing and model persistence
         ],
         metadata={
             "description": "List of available packages for the solver.",
@@ -44,7 +61,7 @@ class SolverConfig(BaseConfig):
         },
     )
     operators: dict[str, OperatorConfig] = field(
-        default_factory={},
+        default_factory=dict,
         metadata={
             "description": "List of operator names for the solver.",
             "example": {},

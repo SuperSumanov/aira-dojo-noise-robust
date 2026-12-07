@@ -19,15 +19,3 @@ use_complexity: ???
 
 execution_timeout: 14400
 time_limit_secs: 86400
-available_packages:
-  - numpy
-  - pandas
-  - scikit-learn
-  - statsmodels
-  - xgboost
-  - lightgbm
-  - torch
-  - torchvision
-  - torch-geometric
-  - bayesian-optimization
-  - timm

@@ -208,7 +208,13 @@ class LiteLLMClient:
         if transport == "json":
             raw_output = self._field(message, "content")
             if not raw_output:
-                raise ValueError("JSON mode returned empty message content")
+                finish_reason = self._field(completion.choices[0], "finish_reason")
+                usage = self._field(completion, "usage")
+                completion_tokens = self._field(usage, "completion_tokens")
+                raise ValueError(
+                    f"JSON mode returned empty message content "
+                    f"(finish_reason={finish_reason}, completion_tokens={completion_tokens})"
+                )
         else:
             function_call = self._message_tool_call(message)
             if function_call is None:

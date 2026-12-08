@@ -79,6 +79,10 @@ python -m mle_policy.src.self_distillation.bug_memory.evaluate_batch \
 `--batch` 指定本次要评测的目标批次；`--specs` 指定 mining 生成的 `catalog.json`，也可使用手动补充过知识规则的版本。
 跨 batch 比较时，将同一份 catalog 应用于各 batch，保持跟踪的异常一致。
 
+Mining 和 evaluation 的 JSON 与 Markdown 均包含当前所选任务的总节点数、buggy 节点数和 buggy 占比
+（`node_count`、`buggy_node_count`、`buggy_node_rate`）。总节点数包含 journal 中的初始占位节点、成功及未标注节点；
+buggy 节点沿用有 operation 且 `is_buggy == true` 的口径，占比为二者之比。evaluation 按任务的 summary 也包含总节点数和占比，多个 bug 共用同一任务分母。
+
 `observed_bug` 的分母为对应任务的全部 buggy node，分子为自身执行异常命中规则的节点数。
 无执行输出、无可提取异常的 buggy node 也保留在分母，并通过 `nodes_with_exception` 和逐样本 `execution_observed` 显示覆盖。
 因此这是各类错误在失败节点中的占比；运行成功率需要另看全体节点的成功/失败比例。

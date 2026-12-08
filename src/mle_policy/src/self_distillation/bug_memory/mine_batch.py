@@ -91,6 +91,7 @@ def mine_batch(batch, output_dir, tasks=TASKS, top=3, normalize_numbers=False):
         "buggy_node_count": sum(len(run["buggy_nodes"]) for run in runs),
         "tasks": {task: mine_task(rows, top, normalize_numbers) for task, rows in sorted(nodes.items())},
     }
+    result["buggy_node_rate"] = result["buggy_node_count"] / result["node_count"] if result["node_count"] else 0.0
     specs = [BugSpec(
         id=task + "_" + hashlib.sha256(item["text"].encode()).hexdigest()[:12],
         task=task, title=item["text"], discovery_batch=batch.name,
@@ -100,7 +101,8 @@ def mine_batch(batch, output_dir, tasks=TASKS, top=3, normalize_numbers=False):
     export_specs(output_dir / "catalog.json", specs)
     (output_dir / "mining.json").write_text(
         json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    lines = [f"# Mining: {batch}", "", f"Journals: {len(runs)}; buggy nodes: {result['buggy_node_count']}",
+    lines = [f"# Mining: {batch}", "", f"Journals: {len(runs)}; total nodes: {result['node_count']}; "
+             f"buggy nodes: {result['buggy_node_count']} ({result['buggy_node_rate']:.2%})",
              f"Normalize numbers: {normalize_numbers}", ""]
     for task, ranking in result["tasks"].items():
         lines += [f"## {task}", ""]

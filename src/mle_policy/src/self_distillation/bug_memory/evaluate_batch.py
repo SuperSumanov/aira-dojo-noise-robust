@@ -55,7 +55,8 @@ def summarize_rows(rows):
 
 def markdown_report(result):
     lines = [f"# Batch evaluation: {result['batch']}", "", f"Source: `{result['batch_path']}`", "",
-             f"Journals: {len(result['coverage'])}", "",
+             f"Journals: {len(result['coverage'])}; total nodes: {result['node_count']}; "
+             f"buggy nodes: {result['buggy_node_count']} ({result['buggy_node_rate']:.2%})", "",
              "| Bug | Buggy nodes | 执行报错 | 思考含知识 | 最终代码含标识符 |",
              "| --- | ---: | ---: | ---: | ---: |"]
     for group in result["summaries"]:
@@ -86,8 +87,10 @@ def evaluate_batch(batch, specs, output_dir, mode="thinking"):
     summaries = []
     for spec in specs:
         rows = rows_by_spec[spec.id]
+        node_count = sum(run["node_count"] for run in runs if run["task"] == spec.task)
         summaries.append({
             "bug_id": spec.id, "task": spec.task, **summarize_rows(rows),
+            "node_count": node_count, "buggy_node_rate": len(rows) / node_count if node_count else 0.0,
             "by_operation": {operation: summarize_rows([row for row in rows if row["operation"] == operation])
                              for operation in sorted({row["operation"] for row in rows}, key=str)},
             "by_variant": {variant: summarize_rows([row for row in rows if row["variant"] == variant])
@@ -95,8 +98,12 @@ def evaluate_batch(batch, specs, output_dir, mode="thinking"):
             "by_journal": {path: summarize_rows([row for row in rows if row["journal"] == path])
                            for path in sorted({row["journal"] for row in rows})},
         })
+    node_count = sum(run["node_count"] for run in runs)
+    buggy_node_count = sum(len(run["buggy_nodes"]) for run in runs)
     result = {"schema_version": 4, "batch": batch.name, "batch_path": str(batch.resolve()),
               "response_mode": mode, "summaries": summaries,
+              "node_count": node_count, "buggy_node_count": buggy_node_count,
+              "buggy_node_rate": buggy_node_count / node_count if node_count else 0.0,
               "coverage": [{**{key: run[key] for key in ("task", "batch", "journal", "variant", "node_count")},
                             "buggy_nodes": len(run["buggy_nodes"])} for run in runs]}
     output_dir.mkdir(parents=True, exist_ok=False)

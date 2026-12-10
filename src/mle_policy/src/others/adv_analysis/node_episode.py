@@ -1,4 +1,4 @@
-"""Compare episode score ceilings, positive advantage, and proxy alignment."""
+"""Analyze GRPO advantages assigned to episodes that share a parent node."""
 
 from __future__ import annotations
 

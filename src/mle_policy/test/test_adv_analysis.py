@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from src.mle_policy.src.others.adv_analysis.__main__ import path_advantages, positive_direction, top_scores
+from src.mle_policy.src.others.adv_analysis.node_episode import path_advantages, positive_direction, top_scores
 
 
 def episode(sample_id, target, metric):

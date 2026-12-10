@@ -78,6 +78,8 @@ def iter_samples(
     batch_key: str,
     batch_dir: Path | None = None,
     normalize_packages: bool = True,
+    *,
+    nodes: list[dict[str, Any]] | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Yield one sample per recorded LLM call in *journal_path*.
 
@@ -87,7 +89,8 @@ def iter_samples(
     """
     run_dir = find_run_dir(journal_path)
     run_dir_label = str(run_dir.relative_to(batch_dir)) if batch_dir is not None else str(run_dir)
-    nodes = read_nodes(journal_path)
+    if nodes is None:
+        nodes = read_nodes(journal_path)
     episodes = resolve_episodes(nodes)
     by_step = {node["step"]: node for node in nodes}
     recorded_roots = {episodes[node["step"]]["root_step"] for node in nodes if node.get("operators_metrics")}
@@ -196,6 +199,8 @@ def iter_episodes(
     batch_key: str,
     batch_dir: Path | None = None,
     normalize_packages: bool = True,
+    *,
+    nodes: list[dict[str, Any]] | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Yield one record per episode, with all of its call-level samples.
 
@@ -211,6 +216,7 @@ def iter_episodes(
         batch_key=batch_key,
         batch_dir=batch_dir,
         normalize_packages=normalize_packages,
+        nodes=nodes,
     ):
         episode_id = sample["episode_id"]
         episode = episodes.setdefault(

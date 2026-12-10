@@ -332,3 +332,7 @@ Qwen3.8-27B 在配置中是 `Qwen3_5ForConditionalGeneration`，因此使用
 `AutoModelForImageTextToText` 加载完整模型，不能只按名称把它当成普通
 `AutoModelForCausalLM`。推理时直接指定 `MERGED_DIR`，无需再加载 LoRA；
 训练恢复则仍应使用原 FSDP checkpoint，导出目录不含 optimizer 状态。
+
+## 动态参考 KL
+
+动态版本保留离线 advantage 和冻结的初始 actor PPO 分母，只按当前 actor 相对底模的漂移调整 actor KL 系数。控制公式、启动参数和日志解读见[动态 KL](dynamic_kl/README.md)。

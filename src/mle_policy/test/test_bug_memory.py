@@ -236,3 +236,23 @@ def test_mining_without_exceptions_writes_empty_catalog(tmp_path):
     write_journal(batch / task / "run/json/JOURNAL.jsonl", [node(1, "draft")])
     mine_batch(batch, tmp_path / "mining", [task])
     assert load_specs(tmp_path / "mining/catalog.json") == ()
+
+
+def test_batch_counts_include_all_nodes_once_across_specs(tmp_path):
+    spec = EXAMPLE_SPECS[0]
+    batch = tmp_path / 'source'
+    write_journal(batch / spec.task / 'run/json/JOURNAL.jsonl', [
+        node(0), node(1, 'draft', output='ValueError: failure'),
+        node(2, 'debug', buggy=False), node(3, 'improve', buggy=None),
+    ])
+    mining = mine_batch(batch, tmp_path / 'mining', [spec.task])
+    evaluation = evaluate_batch(batch, [spec, replace(spec, id='another_bug')], tmp_path / 'evaluation')
+    for result in (mining, evaluation):
+        assert result['node_count'] == 4
+        assert result['buggy_node_count'] == 1
+        assert result['buggy_node_rate'] == 0.25
+    for summary in evaluation['summaries']:
+        assert summary['node_count'] == 4
+        assert summary['buggy_nodes'] == 1
+        assert summary['buggy_node_rate'] == 0.25
+    assert '25.00%' in (tmp_path / 'evaluation/report.md').read_text()

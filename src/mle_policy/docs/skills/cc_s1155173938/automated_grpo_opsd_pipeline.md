@@ -337,7 +337,7 @@ cd "$REPO"
 export PYTHONPATH="$PWD/src:$PWD/src/verl${PYTHONPATH:+:$PYTHONPATH}"
 export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
 export PRIMARY_KEY_QWEN3_8_27B=sk-vllm-gpu27-qwen38-27b
-python -m my_recipes.mle_opsd.build_dataset \
+python -m mle_policy.src.data.old_opsd.build_dataset \
   --input "$INPUT_ROOT" \
   --output "$PAIRS" \
   --base-url http://127.0.0.1:8000/v1 \

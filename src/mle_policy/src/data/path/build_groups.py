@@ -1,4 +1,4 @@
-"""Build root-prompt groups directly from legacy dojo journals."""
+"""Pool all paths for the same task across prompts and execution environments."""
 
 import argparse
 from collections import defaultdict
@@ -40,8 +40,6 @@ def enumerate_paths(episodes):
 def build(raw_dirs, output):
     output.mkdir(parents=True, exist_ok=True)
     groups = defaultdict(list)
-    tasks = {}
-    repairs = []
     journals = sorted({path.resolve() for root in raw_dirs for path in big_journal.iter_journal_paths(root, big_journal.DEFAULT_JOURNAL_GLOB)})
     if not journals:
         raise ValueError('No JOURNAL.jsonl files found')
@@ -49,29 +47,19 @@ def build(raw_dirs, output):
         for journal in journals:
             meta = read_run_meta(find_run_dir(journal))
             nodes = big_journal.read_nodes(journal)
-            if len(nodes) > 1:
-                tail = nodes[-1]
-                if (tail['step'] == 0 and nodes[0]['step'] == 0
-                        and not tail.get('parents') and not tail.get('operators_metrics')):
-                    nodes.pop()
-                    repairs.append(str(journal))
             episodes = list(big_journal.iter_episodes(journal, meta, batch_key='', nodes=nodes))
             paths = list(enumerate_paths(episodes))
             namespace = str(journal)
             by_id = {episode['episode_id']: episode for episode in episodes}
             ids = {key: stable_id(namespace, key) for path in paths for key in path.episode_ids}
-            episode_groups = {}
+            task = meta['task']
             for path in paths:
-                root = by_id[path.episode_ids[0]]
-                group_id = root['group_id']
-                tasks[group_id] = meta['task']
-                episode_groups.update(dict.fromkeys(path.episode_ids, group_id))
-                groups[group_id].append(dict(asdict(path), episode_ids=[ids[key] for key in path.episode_ids]))
+                groups[task].append(dict(asdict(path), episode_ids=[ids[key] for key in path.episode_ids]))
             for key, episode_id in ids.items():
                 parent = by_id[key]['parent_episode_id']
                 for sample in by_id[key]['samples']:
                     groupdata.write_jsonl(handle, dict(
-                        sample, group_id=episode_groups[key], episode_id=episode_id,
+                        sample, group_id=task, episode_id=episode_id,
                         source_journal=namespace,
                         parent_episode_id=ids[parent] if parent is not None else None,
                         sample_id=stable_id(namespace, sample['sample_id']),
@@ -79,10 +67,10 @@ def build(raw_dirs, output):
     if not groups:
         raise ValueError('No paths with a finite validation metric')
     with (output / 'groups.jsonl').open('w', encoding='utf-8') as handle:
-        for group_id, members in sorted(groups.items()):
-            groupdata.write_jsonl(handle, dict(group_id=group_id, task=tasks[group_id], members=members))
+        for task, members in sorted(groups.items()):
+            groupdata.write_jsonl(handle, dict(group_id=task, task=task, members=members))
     manifest = dict(journals=len(journals), groups=len(groups), paths=sum(map(len, groups.values())),
-                    repaired_journals=repairs, normalize_packages=True)
+                    normalize_packages=True)
     groupdata.write_manifest(output, manifest)
     return manifest
 

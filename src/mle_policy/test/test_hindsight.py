@@ -13,8 +13,8 @@ from src.mle_policy.src.data.hindsight.client import ModelClient, validate_hint
 from src.mle_policy.src.data.helper.filter_positive import filter_positive
 from src.mle_policy.src.data.helper.align_splits import align_splits
 from src.mle_policy.src.data.helper.merge import merge
-from src.mle_policy.src.data.hindsight.regenerate import extract_hint, generation_options, hint_messages, inject_hint
-from src.mle_policy.src.data.hindsight.tree import better, episodes, validate
+from src.mle_policy.src.data.hindsight.regenerate import extract_hint, generation_options, inject_hint
+from src.mle_policy.src.data.hindsight.tree import Episode, better, episodes, validate
 from src.mle_policy.test.verify_hindsight import verify_all
 from src.mle_policy.src.data.build_batch_groups import build_batch
 from src.mle_policy.src.data.to_grpo import to_grpo
@@ -168,33 +168,53 @@ def rewrites(nodes):
     return [node for node in nodes if node["hindsight"]["kind"] == "rewrite"]
 
 
-def test_long_hint_reads_all_steps_before_synthesis():
-    nodes = [make_node(0, None), make_node(1, "draft", 0, buggy=True), make_node(2, "debug", 1)]
+@pytest.mark.parametrize("target_size, donor_size", [(20, 0), (12, 8), (21, 0), (11, 10), (8, 13)])
+def test_hint_chunks_and_merges_each_trajectory(target_size, donor_size):
+    def episode(start, size):
+        steps = tuple(range(start, start + size))
+        return Episode(start, steps, steps[-1])
+
+    target = episode(1, target_size)
+    donor = episode(target_size + 1, donor_size) if donor_size else target
+    stage = "improve" if donor_size else "debug"
+    nodes = {step: make_node(step, "draft", 0) for step in range(1, donor.terminal + 1)}
     nodes[1]["plan"] = "long plan " * 30000
-    by_step = {node["step"]: node for node in nodes}
-    episode = episodes(nodes)[0]
-    client = FakeClient()
     trace = []
-    hint = asyncio.run(extract_hint("debug", episode, episode, by_step, client, trace=trace))
-    assert hint
-    fragments = [payload for stage, payload in client.requests if stage == "debug_hint_part"]
-    assert [payload["target_trajectory"][0]["step"] for payload in fragments] == [1, 2]
-    assert fragments[0]["target_trajectory"][0]["plan"] == nodes[1]["plan"]
-    assert all(
-        "response" not in entry and "executed_code" not in entry
-        for payload in fragments
-        for entry in payload["target_trajectory"]
-    )
-    stage, combined = client.requests[-1]
-    assert stage == "debug_hint"
-    assert len(combined["trajectory_guidance"]) == 2
-    assert not combined["target_trajectory"]
-    assert combined["final_code"] == nodes[2]["code"]
-    assert [entry["stage"] for entry in trace] == ["debug_hint_part", "debug_hint_part", "debug_hint"]
-    assert [json.loads(entry["messages"][1]["content"]) for entry in trace] == [
-        payload for _, payload in client.requests
-    ]
-    assert all(entry["result"]["hint"] == hint for entry in trace)
+
+    class SummaryClient(FakeClient):
+        async def _result(self, stage, messages):
+            payload = json.loads(messages[1]["content"])
+            if "steps" in payload:
+                return {"hint": str([entry["step"] for entry in payload["steps"]])}
+            if "chunks" in payload:
+                return {"hint": payload["trajectory"] + " summary"}
+            return {"hint": "final"}
+
+    assert asyncio.run(extract_hint(stage, target, donor, nodes, SummaryClient(), trace=trace)) == "final"
+    payloads = [json.loads(call["messages"][1]["content"]) for call in trace]
+    final = payloads[-1]
+    assert final["final_code"] == nodes[donor.terminal]["code"]
+    assert trace[-1]["stage"] == stage + "_hint"
+    if not donor_size:
+        assert final["donor_trajectory"] == []
+    if target_size + donor_size == 20:
+        assert len(trace) == 1
+        assert len(final["target_trajectory"]) == target_size
+        assert len(final["donor_trajectory"]) == donor_size
+        return
+
+    assert len({call["messages"][0]["content"] for call in trace}) == 3
+    assert all(call["stage"] == stage + "_hint_part" for call in trace[:-1])
+    expected = {"target": target}
+    if donor_size:
+        expected["donor"] = donor
+    assert {data["trajectory"] for data in payloads[:-1]} == set(expected)
+    for role, source in expected.items():
+        parts = [data for data in payloads[:-1] if data["trajectory"] == role]
+        chunks = [list(source.steps[start:start + 10]) for start in range(0, len(source.steps), 10)]
+        assert len(parts) == len(chunks) + 1
+        assert parts[-1]["chunks"] == [{"steps": steps, "notes": str(steps)} for steps in chunks]
+        assert final[role + "_trajectory"] == role + " summary"
 
 
 def test_align_splits_inherits_original_groups(tmp_path):
@@ -408,6 +428,37 @@ def test_unresolved_and_tied_episodes_have_no_improvement():
     assert not better(make_node(5, "draft", metric=float("nan")), nodes[1])
 
 
+def test_rewrite_requires_improvement_over_scored_parent_and_child():
+    nodes = [
+        make_node(0, None),
+        make_node(1, "draft", 0, metric=0.8),
+        make_node(2, "improve", 1, metric=0.6),
+        make_node(3, "improve", 2, metric=0.7),
+    ]
+    client = FakeClient()
+    assert asyncio.run(rewrite(nodes, {"improve": client})) == []
+    nodes[3]["metric"] = 0.9
+    result = asyncio.run(rewrite(nodes, {"improve": client}))
+    assert len(rewrites(result)) == 1
+    payload = client.requests[0][1]
+    assert [entry["step"] for entry in payload["target_trajectory"]] == [2]
+    assert [entry["step"] for entry in payload["donor_trajectory"]] == [3]
+
+
+def test_improve_preserves_debug_steps_on_both_sides():
+    nodes = [make_node(0, None), make_node(1, "draft", 0, buggy=True),
+             make_node(2, "debug", 1, metric=0.6), make_node(3, "improve", 2, buggy=True),
+             make_node(4, "debug", 3, buggy=True), make_node(5, "debug", 4, metric=0.9)]
+    nodes[4]["term_out"] = "intermediate failure"
+    client = FakeClient()
+    asyncio.run(rewrite(nodes, dict.fromkeys(("draft", "improve"), client)))
+    payload = next(data for stage, data in client.requests if stage == "improve_hint")
+    assert [entry["step"] for entry in payload["target_trajectory"]] == [1, 2]
+    assert [entry["step"] for entry in payload["donor_trajectory"]] == [3, 4, 5]
+    assert payload["donor_trajectory"][1]["execution_output"] == "intermediate failure"
+    assert payload["final_code"] == nodes[5]["code"]
+
+
 def test_generation_options_preserve_recorded_sampling():
     options = generation_options(
         {"temperature": 0.7, "top_p": 0.8, "reasoning_effort": "high", "allowed_openai_params": []}
@@ -460,9 +511,9 @@ def test_hint_schema_and_trajectory_payload():
         validate_hint({"thinking": "summary"})
     nodes = [make_node(0, None), make_node(1, "draft", 0, buggy=True), make_node(2, "debug", 1)]
     episode = episodes(nodes)[0]
-    payload = json.loads(
-        hint_messages(episode, episode, {node["step"]: node for node in nodes}, "debug")[1]["content"]
-    )
+    client = FakeClient()
+    asyncio.run(extract_hint("debug", episode, episode, {node["step"]: node for node in nodes}, client))
+    payload = client.requests[0][1]
     assert len(payload["target_trajectory"]) == 2
     assert payload["final_code"] == "print(2)"
 

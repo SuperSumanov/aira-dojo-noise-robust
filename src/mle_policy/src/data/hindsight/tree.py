@@ -45,6 +45,30 @@ def better(candidate: dict, baseline: dict) -> bool:
     return candidate_metric > baseline_metric if maximize else candidate_metric < baseline_metric
 
 
+def improve_evidence(child: Episode, donor: Episode, nodes: dict[int, dict]) -> tuple[int, int, int] | None:
+    """Return parent, child and donor steps when the donor beats both baselines."""
+    if child.terminal is None or donor.terminal is None:
+        return None
+    root = nodes[donor.root]
+    parents = nodes[child.root].get('parents', [])
+    if operator(root) != 'improve' or root.get('parents') != [child.terminal] or len(parents) != 1:
+        return None
+    parent_step = parents[0]
+    parent, baseline, candidate = (nodes[step] for step in (parent_step, child.terminal, donor.terminal))
+    maximize = candidate.get('metric_maximize')
+    empty_root = (not parent.get('parents') and not parent.get('operators_used')
+                  and not parent.get('operators_metrics') and parent.get('metric') is None)
+    compared = (baseline, candidate) if empty_root else (parent, baseline, candidate)
+    if not isinstance(maximize, bool) or any(
+        node.get('is_buggy') is not False or node.get('metric_maximize') != maximize or metric(node) is None
+        for node in compared
+    ):
+        return None
+    if better(candidate, baseline) and (empty_root or better(candidate, parent)):
+        return parent_step, child.terminal, donor.terminal
+    return None
+
+
 def validate(nodes: list[dict]) -> None:
     """Check unique node identifiers, valid earlier parents, and matching operator and call counts."""
     by_step = {node["step"]: node for node in nodes}

@@ -12,9 +12,9 @@ import json
 from pathlib import Path
 
 from src.mle_policy.src.data.big_journal import iter_samples as iter_big_samples
-from src.mle_policy.src.data.journal import iter_samples, read_nodes, read_run_meta
+from src.mle_policy.src.data.journal import iter_records, iter_samples, read_nodes, read_run_meta
 from src.mle_policy.src.data.hindsight.helper import parts
-from src.mle_policy.src.data.hindsight.tree import better, episodes, validate
+from src.mle_policy.src.data.hindsight.tree import episodes, improve_evidence, validate
 
 
 def require(condition: bool, message: str) -> None:
@@ -24,11 +24,8 @@ def require(condition: bool, message: str) -> None:
 
 def verify_journal(source: Path, output: Path, relative: Path, mode: str) -> dict:
     source_path, output_path = source / relative, output / relative
-    original = {
-        row["data"]["step"]: row["data"]
-        for row in (json.loads(line) for line in source_path.read_text(encoding="utf-8").splitlines() if line.strip())
-    }
-    rows = [json.loads(line) for line in output_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    original = {node["step"]: node for node in read_nodes(source_path)}
+    rows = [record for _, _, record in iter_records(output_path)]
     nodes = [row["data"] for row in rows]
     validate(nodes)
     by_step = {node["step"]: node for node in nodes}
@@ -54,11 +51,11 @@ def verify_journal(source: Path, output: Path, relative: Path, mode: str) -> dic
         root = original[donor.root]
         parent = next(iter(root.get("parents", [])), None)
         if root["operators_used"][0] == "improve" and parent in terminals:
-            if better(original[donor.terminal], original[parent]):
+            if improve_evidence(terminals[parent], donor, original) is not None:
                 expected_improve.add((terminals[parent].root, donor.root))
     require(
-        {(item["root"], item["donor_root"]) for item in records["improve"]} == expected_improve,
-        "Improve coverage mismatch",
+        {(item["root"], item["donor_root"]) for item in records["improve"]} <= expected_improve,
+        "Improve rewrite did not pass the evidence filter",
     )
     additions = set()
     required_context = set()

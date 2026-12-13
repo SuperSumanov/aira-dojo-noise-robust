@@ -41,11 +41,11 @@ class ModelClient:
         """Extract guidance from a debugging trajectory or one trajectory part."""
         return await self._hint("debug_hint_part" if part else "debug_hint", messages)
 
-    async def improve_hint(self, messages: list[dict], *, part: bool = False) -> dict:
+    async def improve_hint(self, messages: list[dict], *, part: bool = False, **options) -> dict:
         """Extract guidance from an improvement trajectory or one trajectory part."""
-        return await self._hint("improve_hint_part" if part else "improve_hint", messages)
+        return await self._hint("improve_hint_part" if part else "improve_hint", messages, **options)
 
-    async def _hint(self, stage: str, messages: list[dict]) -> dict:
+    async def _hint(self, stage: str, messages: list[dict], **options) -> dict:
         """Let dojo parse and validate the JSON hint, leaving thinking to the model service."""
         schema = {
             "type": "object",
@@ -60,7 +60,7 @@ class ModelClient:
                 function_name=stage,
                 function_description="Extract engineering guidance from the supplied trajectory.",
                 temperature=0.2,
-                max_tokens=16384,
+                **{"max_tokens": 16384, **options},
             )
         validate_hint(result)
         return result

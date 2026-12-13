@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 from pathlib import Path
 from typing import Any, Iterator
@@ -12,6 +11,7 @@ from ..journal import (
     find_run_dir,
     node_operator,
     prompt_key,
+    read_nodes,
     reward_from_score,
     stable_id,
 )
@@ -33,26 +33,6 @@ def iter_journal_paths(root: Path) -> Iterator[Path]:
                 raise ValueError(f"Multiple {name} files in {run_dir}: {previous}, {journal}")
             by_run[run_dir] = journal
     yield from sorted(by_run.values())
-
-
-def read_nodes(journal_path: Path) -> list[dict[str, Any]]:
-    """Read checkpoint rows or flattened ``JOURNAL.jsonl`` data rows."""
-    nodes = []
-    with journal_path.open(encoding="utf-8") as handle:
-        for line_number, line in enumerate(handle, start=1):
-            if not line.strip():
-                continue
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError as error:
-                raise ValueError(f"Invalid JSON in {journal_path}:{line_number}") from error
-            node = record.get("data", record)
-            if not isinstance(node, dict):
-                raise ValueError(f"{journal_path}:{line_number}: node must be an object")
-            if len(node.get("operators_metrics") or []) != len(node.get("operators_used") or []):
-                raise ValueError(f"{journal_path}:{line_number}: operator calls and names differ in length")
-            nodes.append(node)
-    return nodes
 
 
 def metric_info(node: dict[str, Any]) -> dict[str, Any]:

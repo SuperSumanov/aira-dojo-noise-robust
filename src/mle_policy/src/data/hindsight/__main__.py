@@ -14,8 +14,9 @@ from pathlib import Path
 import shutil
 
 from .client import ModelClient
+from ..journal import iter_records
 from .regenerate import append_rewrite, generation_options, regenerate
-from .tree import better, episodes, operator, rebuild_links
+from .tree import episodes, improve_evidence, operator, rebuild_links
 
 
 async def rewrite(
@@ -64,10 +65,10 @@ async def rewrite(
         if not parents or parents[0] not in terminal_episode:
             continue
         parent_episode = terminal_episode[parents[0]]
-        if better(original[donor.terminal], original[parent_episode.terminal]):
+        if improve_evidence(parent_episode, donor, original) is not None:
             candidates.append((parent_episode, donor))
     improvements = await asyncio.gather(*(generate("improve", target, donor) for target, donor in candidates))
-    for (target, donor), result in zip(candidates, improvements):
+    for (target, donor), result in zip(candidates, improvements, strict=True):
         append_rewrite(output, "improve", target, donor, original, result, source_journal)
     return rebuild_links(output)
 
@@ -110,7 +111,7 @@ async def run(args: argparse.Namespace) -> None:
                 name: settings["llm"].get("generation_kwargs")
                 for name, settings in config["solver"]["operators"].items()
             }
-            rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+            rows = [record for _, _, record in iter_records(path)]
             clients = {
                 name: ModelClient({**settings["llm"]["client"], **overrides}, requests)
                 for name, settings in config["solver"]["operators"].items()

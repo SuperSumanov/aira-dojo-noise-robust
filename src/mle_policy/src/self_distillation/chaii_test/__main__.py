@@ -11,20 +11,16 @@ from pathlib import Path
 
 import httpx
 
+from ...data.journal import iter_records
 from .evaluation import analyze_record, response_mode, summarize
 
 def read_step_one(path: Path) -> tuple[dict, dict, dict]:
     """Read json/JOURNAL.jsonl or checkpoint/journal.jsonl and its run config."""
     config = json.loads((path.parent.parent / "dojo_config.json").read_text(encoding="utf-8"))
-    with path.open(encoding="utf-8") as handle:
-        for line in handle:
-            if not line.strip():
-                continue
-            record = json.loads(line)
-            node = record["data"] if "data" in record else record
-            if node["step"] == 1:
-                index = node["operators_used"].index("draft")
-                return node, node["operators_metrics"][index], config
+    for _, node, _ in iter_records(path):
+        if node["step"] == 1:
+            index = node["operators_used"].index("draft")
+            return node, node["operators_metrics"][index], config
     raise ValueError(f"No step 1 in {path}")
 
 

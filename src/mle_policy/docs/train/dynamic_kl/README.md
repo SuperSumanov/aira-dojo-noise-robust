@@ -80,10 +80,9 @@ KL_LOSS_COEF=0.01 \
 bash my_scripts/train/mle_policy_dk/2xh200/run_qwen3_8_27b_grpo_thinking_fsdp_lora.sh
 ```
 
-OPSD 输入是过滤好的 hindsight JSONL，示例用上一阶段导出的 adapter 初始化。经验生成及过滤见 [OPSD 数据与训练](../opsd/opsd.md)。从仓库根目录先设 `REPO` 为仓库绝对路径；在训练容器里的 `src/verl` 下执行：
+OPSD 输入是过滤好的 hindsight JSONL，示例用上一阶段导出的 adapter 初始化。经验生成及过滤见 [OPSD 数据与训练](../opsd/opsd.md)。在训练容器里的 `src/verl` 下执行：
 
 ```bash
-PYTHONPATH="$REPO/src${PYTHONPATH:+:$PYTHONPATH}" \
 DYNAMIC_KL_TARGET=0.05 \
 MODEL_PATH=/path/to/base LORA_ADAPTER_PATH=/path/to/basic/lora_adapter \
 TRAIN_FILE=/path/to/filtered/train.jsonl TEACHER_MIX_COEF=0.2 KL_LOSS_COEF=0 \

@@ -1,5 +1,8 @@
 # MLE hindsight OPSD
 
+> **历史对照，仅供存档。** `mle_policy.src.data.old_opsd.build_dataset` 偏离了按完整 episode 提炼经验的原意，请勿在评估或训练流程中使用。
+> 旧实验从每个失败节点分别总结到跑通为止的调试经验；improve 也把同一个 donor 分别配给从目标 episode 各节点开始的轨迹。同一次修复因此可能出现在多条训练样本中。
+
 从 `Qwen/Qwen3.8-27B` 底模直接验证。数据来自仓库根目录的
 `data/augmented_mle_critic/raw_journal/wh/1112`。
 
@@ -14,7 +17,7 @@
 ```bash
 export PYTHONPATH="$PWD/src:$PWD/src/verl${PYTHONPATH:+:$PYTHONPATH}"
 export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
-python -m my_recipes.mle_opsd.build_dataset \
+python -m mle_policy.src.data.old_opsd.build_dataset \
   --input data/augmented_mle_critic/raw_journal/wh/1112 \
   --output outputs/opsd/pairs.jsonl \
   --base-url http://127.0.0.1:18451/v1 --model-id qwen3.8-27b
@@ -24,6 +27,14 @@ python -m my_recipes.mle_opsd.build_dataset \
 以及有更优子方案的节点。每行保存原始 `prompt`、`hindsight_context`、节点来源、
 提炼请求与结果。它只生成经验，不生成训练回答。重复运行复用同一 JSONL 中已完成的行。
 `--limit` 可限制本次新增行数；评测集按来源 journal/run 分开构建。
+
+### 按根路径选经验
+
+根路径数据使用 [路径 OPSD](../../data/hindsight/path/README.md)，入口是 [`path_opsd/build_dataset.py`](../../../src/data/path_opsd/build_dataset.py)。这里按路径优势可放回抽样，分层合并跨 episode 的捷径经验，并补到与离线 GRPO 相同的训练行数。
+
+### 动态教师权重
+
+动态版本用学生相对底模的漂移调整教师混合权重，额外的 actor KL loss 默认仍为零。控制公式、两卡启动命令和指标解释见[动态 KL](../dynamic_kl/README.md#4-opsd控制的是教师权重)。
 
 ## 2. 当前学生生成
 

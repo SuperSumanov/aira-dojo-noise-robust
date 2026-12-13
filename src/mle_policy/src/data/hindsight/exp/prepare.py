@@ -10,6 +10,8 @@ import argparse
 import json
 from pathlib import Path
 
+from ...journal import read_nodes
+
 from ..helper import write_json
 from ..tree import episodes
 
@@ -27,9 +29,7 @@ def prepare(generation: Path, output: Path) -> None:
         stage, target, donor = metadata["case"].split(":")
         rewritten = json.loads((path.parent / "nodes.json").read_text())[-1]
         candidates.append((path.parent.name, stage, int(target), int(donor), metadata["include_code"], rewritten))
-    nodes = {
-        row["data"]["step"]: row["data"] for row in map(json.loads, Path(source["journal"]).read_text().splitlines())
-    }
+    nodes = {node["step"]: node for node in read_nodes(Path(source["journal"]))}
     episode_map = {episode.root: episode for episode in episodes(list(nodes.values()))}
     records = []
     roots = set()

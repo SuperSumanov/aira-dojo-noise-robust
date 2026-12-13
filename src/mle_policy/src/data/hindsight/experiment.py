@@ -11,6 +11,8 @@ import asyncio
 import json
 from pathlib import Path
 
+from ..journal import read_nodes
+
 from .helper import write_json
 from .client import ModelClient
 from .regenerate import append_rewrite, extract_hint, generation_options, regenerate
@@ -19,10 +21,7 @@ from .tree import episodes, operator, rebuild_links
 
 async def compare(args):
     """Compare hint-only and source-code-assisted regeneration, saving one trace, metadata, and nodes per variant."""
-    nodes = {
-        row["data"]["step"]: row["data"]
-        for row in (json.loads(line) for line in args.journal.read_text().splitlines() if line.strip())
-    }
+    nodes = {node["step"]: node for node in read_nodes(args.journal)}
     by_root = {episode.root: episode for episode in episodes(list(nodes.values()))}
     run_dir = next(parent for parent in args.journal.parents if (parent / "dojo_config.json").is_file())
     operators = json.loads((run_dir / "dojo_config.json").read_text())["solver"]["operators"]

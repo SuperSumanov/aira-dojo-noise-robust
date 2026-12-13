@@ -1,7 +1,8 @@
 """Read every explicitly buggy journal node with its own completion and execution output."""
 
-import json
 import re
+
+from ...data.journal import iter_records
 
 TASKS = (
     "chaii-hindi-and-tamil-question-answering", "tgs-salt-identification-challenge",
@@ -44,28 +45,13 @@ def discover(batch, tasks=TASKS):
             yield path, {"task": task, "batch": batch.name, "variant": variant}
 
 
-def read_nodes(path):
-    nodes = []
-    with path.open(encoding="utf-8") as handle:
-        for line_number, line in enumerate(handle, 1):
-            if not line.strip():
-                continue
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError as error:
-                raise ValueError(f"{path}:{line_number}: {error}") from error
-            node = entry.get("data", entry)
-            nodes.append({**node, "journal_line": line_number})
-    return nodes
-
-
 def extract_journal(path, group):
     """Select is_buggy=True nodes, including terminal failures with no children."""
-    nodes = read_nodes(path)
+    nodes = list(iter_records(path))
     journal = str(path.resolve())
     buggy_nodes = []
     seen_ids = set()
-    for node in nodes:
+    for line_number, node, _ in nodes:
         node_id = node["id"]
         if node_id in seen_ids:
             raise ValueError(f"Repeated node id {node_id} in {path}; inspect journal before counting")
@@ -77,7 +63,7 @@ def extract_journal(path, group):
         calls = node.get("operators_metrics") or []
         buggy_nodes.append({
             **group, "journal": journal, "node_id": node_id,
-            "step": node["step"], "line": node["journal_line"],
+            "step": node["step"], "line": line_number,
             "operation": node["operators_used"][0],
             "completion_text": calls[0].get("completion_text") if calls else None,
             "code": node.get("code"), "errors": error_lines(output),

@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
+from ...data.journal import iter_records
 from .evaluation import analyze_record, summarize
 from .inspect import compare_reports, comparison_table
 
@@ -11,33 +12,25 @@ from .inspect import compare_reports, comparison_table
 def draft_records(folder):
     """Yield every draft with only parent step 0, retaining full text and provenance."""
     for path in sorted(folder.rglob("JOURNAL.jsonl")):
-        with path.open(encoding="utf-8") as handle:
-            for line_number, line in enumerate(handle, 1):
-                if not line.strip():
-                    continue
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError as error:
-                    raise ValueError(f"{path}:{line_number}: {error}") from error
-                node = entry.get("data", entry)
-                if node.get("parents") != [0] or node.get("operators_used", [])[:1] != ["draft"]:
-                    continue
-                record = {
-                    "journal": str(path.resolve()), "line": line_number,
-                    "node_id": node.get("id"), "step": node["step"], "parents": node["parents"],
+        for line_number, node, _ in iter_records(path):
+            if node.get("parents") != [0] or node.get("operators_used", [])[:1] != ["draft"]:
+                continue
+            record = {
+                "journal": str(path.resolve()), "line": line_number,
+                "node_id": node.get("id"), "step": node["step"], "parents": node["parents"],
+            }
+            calls = node.get("operators_metrics") or []
+            call = calls[0] if calls else {}
+            text = call.get("completion_text")
+            if not isinstance(text, str) or not text.strip():
+                record["error"] = "Missing or empty operators_metrics[0].completion_text"
+            else:
+                # Journals retain text and usage, but not the API finish reason.
+                record["response"] = {
+                    "choices": [{"finish_reason": None, "message": {"content": text}}],
+                    "usage": call.get("usage") or {},
                 }
-                calls = node.get("operators_metrics") or []
-                call = calls[0] if calls else {}
-                text = call.get("completion_text")
-                if not isinstance(text, str) or not text.strip():
-                    record["error"] = "Missing or empty operators_metrics[0].completion_text"
-                else:
-                    # Journals retain text and usage, but not the API finish reason.
-                    record["response"] = {
-                        "choices": [{"finish_reason": None, "message": {"content": text}}],
-                        "usage": call.get("usage") or {},
-                    }
-                yield record
+            yield record
 
 
 def evaluate_folder(folder, output_dir, mode="thinking"):

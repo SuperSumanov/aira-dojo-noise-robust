@@ -16,7 +16,7 @@ def test_root_drafts_include_later_steps_and_preserve_full_output(tmp_path):
                 "operators_metrics": [{"completion_text": completion, "usage": {"completion_tokens": 42}}]}
 
     nodes = [node(0, [], []), node(1, [0], ["draft", "analysis"]),
-             node(2, [1], ["debug"]), node(3, [0], ["draft"]),
+             node(1, [0], ["draft"]), node(2, [1], ["debug"]), node(3, [0], ["draft"]),
              node(4, [2], ["draft"]), node(5, [0], ["analysis", "draft"]),
              node(6, [0], ["draft"], None)]
     path = folder / "JOURNAL.jsonl"
@@ -25,6 +25,7 @@ def test_root_drafts_include_later_steps_and_preserve_full_output(tmp_path):
     (folder / "journal.jsonl").write_text(path.read_text())
     records = list(draft_records(folder))
     assert [r["step"] for r in records] == [1, 3, 6]
+    assert [record["line"] for record in records] == [2, 5, 8]
     assert records[0]["response"]["choices"][0]["message"]["content"] == text
     output = tmp_path / "result"
     report = evaluate_folder(folder, output)

@@ -11,27 +11,6 @@ JOURNAL_METRIC_INFO_KEYS = {
 
 DEFAULT_JOURNAL_GLOB = "**/JOURNAL.jsonl"
 
-def read_nodes(journal_path: Path) -> list[dict[str, Any]]:
-    """Read one journal, validating the parts the pipeline depends on."""
-    nodes: list[dict[str, Any]] = []
-    with journal_path.open(encoding="utf-8") as handle:
-        for line_number, line in enumerate(handle, start=1):
-            if not line.strip():
-                continue
-            try:
-                node = json.loads(line).get("data")
-            except json.JSONDecodeError as error:
-                raise ValueError(f"Invalid JSON in {journal_path}:{line_number}") from error
-            calls = node.get("operators_metrics") or []
-            operators = node.get("operators_used") or []
-            if len(calls) != len(operators):
-                raise ValueError(
-                    f"{journal_path}:{line_number}: {len(calls)} operator calls but "
-                    f"{len(operators)} operator names"
-                )
-            nodes.append(node)
-    return nodes
-
 def _official_score(node: dict[str, Any], has_result: bool) -> float | None:
     """Official score of the node's submission, or ``None``.
 

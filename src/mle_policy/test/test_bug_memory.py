@@ -47,14 +47,14 @@ def test_reads_all_buggy_operations_including_orphans_and_terminal_failures(tmp_
     assert run["buggy_nodes"][-1]["execution_observed"] is False
 
 
-def test_duplicate_node_ids_fail_but_reused_steps_are_independent(tmp_path):
+def test_first_step_wins_but_duplicate_ids_across_steps_fail(tmp_path):
     first = node(1, "debug")
     second = {**first, "id": "another"}
     path = tmp_path / "JOURNAL.jsonl"
     group = {"task": "dog-breed-identification", "batch": "source", "variant": "dog"}
     write_journal(path, [first, second])
-    assert len(extract_journal(path, group)["buggy_nodes"]) == 2
-    write_journal(path, [first, first])
+    assert [item["node_id"] for item in extract_journal(path, group)["buggy_nodes"]] == [first["id"]]
+    write_journal(path, [first, {**first, "step": 2}])
     with pytest.raises(ValueError, match="Repeated node id"):
         extract_journal(path, group)
 

@@ -197,25 +197,37 @@ def iter_journal_paths(root: Path, pattern: str = DEFAULT_JOURNAL_GLOB) -> Itera
 
 
 def read_nodes(journal_path: Path) -> list[dict[str, Any]]:
-    """Read one journal, validating the parts the pipeline depends on."""
-    nodes: list[dict[str, Any]] = []
+    """Read checkpoint or wrapped nodes and validate their operator calls."""
+    nodes = []
+    for line_number, node, _ in iter_records(journal_path):
+        calls = node.get("operators_metrics") or []
+        operators = node.get("operators_used") or []
+        if len(calls) != len(operators):
+            raise ValueError(
+                f"{journal_path}:{line_number}: {len(calls)} operator calls but "
+                f"{len(operators)} operator names"
+            )
+        nodes.append(node)
+    return nodes
+
+
+def iter_records(journal_path: Path) -> Iterator[tuple[int, dict[str, Any], dict[str, Any]]]:
+    """Yield physical line, node and original record for the first occurrence of each step."""
+    seen = set()
     with journal_path.open(encoding="utf-8") as handle:
         for line_number, line in enumerate(handle, start=1):
             if not line.strip():
                 continue
             try:
-                node = json.loads(line)
+                record = json.loads(line)
             except json.JSONDecodeError as error:
                 raise ValueError(f"Invalid JSON in {journal_path}:{line_number}") from error
-            calls = node.get("operators_metrics") or []
-            operators = node.get("operators_used") or []
-            if len(calls) != len(operators):
-                raise ValueError(
-                    f"{journal_path}:{line_number}: {len(calls)} operator calls but "
-                    f"{len(operators)} operator names"
-                )
-            nodes.append(node)
-    return nodes
+            node = record.get("data", record)
+            step = node["step"]
+            if step in seen:
+                continue
+            seen.add(step)
+            yield line_number, node, record
 
 
 def node_operator(node: dict[str, Any]) -> str | None:

@@ -12,6 +12,7 @@ description: Build root-path training data and run or monitor the two-H200 dynam
 以 Chaii day0 为例，在仓库根目录运行以下命令。第二个位置参数 `''` 表示从底模新建 LoRA；后续轮次换成上一轮的 `opsd/lora_adapter`（未裁剪版本），底模路径不变。每轮用新的 `OUT` 和 `LOG`，这样根组、Parquet、训练数据和 checkpoint 不会串轮。
 
 ```bash
+#PREVIOUS_LOG="$PWD/data/augmented_mle_critic/raw_journal/bf16/1209"
 RAW="$PWD/data/augmented_mle_critic/raw_journal/bf16/1209"
 OUT="$PWD/outputs/bf16_chaii/day0"
 LOG="$PWD/logs/mle_policy/bf16_pipeline/1209"
@@ -21,6 +22,8 @@ GRPO_KL_TARGET=0.05 OPSD_KL_TARGET=0.05 \
   bash src/mle_policy/scripts/workflow/grpo_opsd/root_path/pipeline.sh \
   "$RAW" '' "$OUT" "$LOG" "$SCRATCH" > "$LOG/pipeline.log" 2>&1
 ```
+
+每阶段训练结束后，`LOG/coefficients.json` 记录最后一步的 `actor/kl_coef` 和 `opsd/teacher_mix_coef`。后续轮次在启动命令前设置 `PREVIOUS_LOG=/上一轮的日志目录`，并传入对应的上一轮 adapter。两阶段各自继承末值，漂移 EMA 从新轮次重新统计。首轮不设置 `PREVIOUS_LOG`。
 
 ## 阶段、输入和产物
 
@@ -48,7 +51,7 @@ Hindsight 启动前检查双卡拓扑。无 NVLink 时各卡启动一个 TP=1 �
 | `PATH_BETA` | 按 `groups.jsonl` 中的任务名默认选 Chaii=1、TGS=1、Dog=2。优先让路径正权重加权的验证分接近当批可打分路径的 Top 20% 等权平均，同时检查权重有没有集中到极少数路径。换一轮数据可复查水位和集中度，不必为单纯推高加权分而增大 β。显式设置 `PATH_BETA` 可覆盖默认值。 |
 | `GRPO_KL_TARGET` / `OPSD_KL_TARGET` | 首轮均为 0.05；分阶段记录、分阶段调。相同漂移下，提高目标会减弱底模拉回力度。 |
 | `DYNAMIC_KL_SMOOTHING` / `DYNAMIC_KL_GAIN` | 专用 launcher 默认 0.4 / 0.075。前者为本批观测在 EMA 中的权重，后者控制单步系数的调整幅度。短轮用这组值比旧的 0.2 / 0.05 响应更快。 |
-| GRPO KL / OPSD `TEACHER_MIX_COEF` | GRPO 的显式 KL 系数初值 0.01；OPSD 的带经验教师中，当前 actor 份额从 0.5 起步，以减轻底模回拉，控制器调的是与它互补的底模份额。OPSD 额外的固定 KL loss 默认关闭。 |
+| GRPO KL / OPSD `TEACHER_MIX_COEF` | GRPO 的显式 KL 系数初值 0.01；OPSD 的带经验教师中，当前 actor 份额从 0.95 起步（底模份额 0.05），以减轻底模回拉，控制器调的是与它互补的底模份额。OPSD 额外的固定 KL loss 默认关闭。 |
 | Batch、学习率与 LoRA | 两阶段外层 batch 默认 64、每卡 micro-batch 2、学习率 `1.4e-5`、1 epoch；LoRA rank 128、alpha 256。外层 batch 较小给控制器更多反馈机会，低学习率减小每步位移。训练步数按整 batch 取整，小于一个默认 batch 时脚本会缩小 batch。 |
 
 候选 KL 目标阶梯：`0.05 → 0.08 → 0.11 → 0.15 → 0.19 → 0.23 → 0.27 → 0.30`。一轮指收集数据、训练 adapter、再搜索；轮内目标不变，脚本不会自动升档。每轮最多升一档，前提是系数没有持续贴边、同预算搜索没退步，且 OPSD 后之前修好的问题没有复发。信号不足就先保留当前目标；0.30 是试探的上限，不是两阶段都必须达到的指标。

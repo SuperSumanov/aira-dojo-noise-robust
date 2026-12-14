@@ -14,6 +14,14 @@ if [[ -n ${PATH_CLIP_BOTTOM:-} ]]; then credit+=(--clip-bottom "$PATH_CLIP_BOTTO
 training_scripts=my_scripts/train/mle_policy_dk/2xh200
 
 preflight
+coefficient_tool="$workflow/root_path/coefficients.py"
+if [[ -n ${PREVIOUS_LOG:-} ]]; then
+    if [[ $start == prepare_data ]]; then
+        grpo_initial=$(python3 "$coefficient_tool" "$PREVIOUS_LOG" grpo)
+    fi
+    opsd_initial=$(python3 "$coefficient_tool" "$PREVIOUS_LOG" opsd)
+    printf 'previous_log=%s\n' "$PREVIOUS_LOG" >> "$log/status.md"
+fi
 if [[ $start == prepare_data ]]; then
     mark prepare_data
     if [[ -n $adapter ]]; then check adapter "$adapter"; fi

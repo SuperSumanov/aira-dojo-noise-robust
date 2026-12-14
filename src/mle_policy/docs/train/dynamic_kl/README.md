@@ -85,7 +85,7 @@ OPSD 输入是过滤好的 hindsight JSONL，示例用上一阶段导出的 adap
 ```bash
 DYNAMIC_KL_TARGET=0.05 \
 MODEL_PATH=/path/to/base LORA_ADAPTER_PATH=/path/to/basic/lora_adapter \
-TRAIN_FILE=/path/to/filtered/train.jsonl TEACHER_MIX_COEF=0.5 KL_LOSS_COEF=0 \
+TRAIN_FILE=/path/to/filtered/train.jsonl TEACHER_MIX_COEF=0.95 KL_LOSS_COEF=0 \
 bash my_scripts/train/mle_policy_dk/2xh200/run_qwen3_8_27b_opsd_fsdp_lora.sh
 ```
 
@@ -98,7 +98,7 @@ bash my_scripts/train/mle_policy_dk/2xh200/run_qwen3_8_27b_opsd_fsdp_lora.sh
 | 参数 | 离线 GRPO | OPSD | 什么时候看它 |
 | --- | ---: | ---: | --- |
 | `dynamic_kl.target` | 0.05 | 0.05 | 按各阶段的漂移口径分别选；降低目标会倾向加强底模约束 |
-| 初始系数 | `KL_LOSS_COEF=0.01` | `TEACHER_MIX_COEF=0.5`，底模初始份额 0.5 | 批数很少时优先看初始值是否有足够调节空间 |
+| 初始系数 | `KL_LOSS_COEF=0.01` | `TEACHER_MIX_COEF=0.95`，底模初始份额 0.05，对齐grpo kl reg参数，防止回拉 | 批数很少时优先看初始值是否有足够调节空间 |
 | `dynamic_kl.minimum` / `maximum` | 0.0001 / 1.0 | 0.05 / 1.0 | 限制的是底模拉力；OPSD 换算后 actor 份额范围是 0 到 0.95 |
 | `dynamic_kl.gain` | 0.075 | 0.075 | EMA 长期偏离、系数没到界且变化太慢，才考虑提高；方向反复翻转时先考虑减小 |
 | `dynamic_kl.smoothing` | 0.4 | 0.4 | 越大越跟随最近一批；越小越平滑，也越滞后 |

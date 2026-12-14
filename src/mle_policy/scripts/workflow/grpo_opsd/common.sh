@@ -1,5 +1,34 @@
 #!/usr/bin/env bash
 
+wait_for_gpus() {
+    local deadline=$((SECONDS + 1800)) remaining gpu_info rc attempt=0
+    local -a selection=()
+    if [[ -n ${SLURM_JOB_GPUS:-} ]]; then selection=(--id="$SLURM_JOB_GPUS"); fi
+
+    while (( SECONDS < deadline )); do
+        remaining=$((deadline - SECONDS))
+        (( remaining > 0 )) || break
+        attempt=$((attempt + 1))
+        rc=0
+        gpu_info=$(timeout "$((remaining < 30 ? remaining : 30))" nvidia-smi "${selection[@]}" \
+            --query-gpu=name,uuid,memory.used,driver_version --format=csv,noheader,nounits) || rc=$?
+        printf '%s GPU preflight attempt=%s exit=%s (name, UUID, MiB, driver)\n%s\n' \
+            "$(date -Is)" "$attempt" "$rc" "$gpu_info"
+        if (( rc == 0 )); then
+            mapfile -t gpu_ids < <(awk -F ', ' '$1 ~ /H200/ && $2 != "" && $3 ~ /^[0-9]+$/ && $3 < 100 && $4 ~ /^[0-9]+[.]/ {print $2}' <<< "$gpu_info")
+            if (( ${#gpu_ids[@]} == nproc && $(wc -l <<< "$gpu_info") == nproc )); then
+                driver=$(awk -F ', ' 'NR == 1 {print $4}' <<< "$gpu_info")
+                return 0
+            fi
+        fi
+        remaining=$((deadline - SECONDS))
+        (( remaining > 0 )) || break
+        sleep "$((remaining < 15 ? remaining : 15))"
+    done
+    echo "GPU preflight timed out after 1800s: expected $nproc H200 GPUs below 100 MiB each" >&2
+    return 2
+}
+
 preflight() {
     stage=preflight
     servers=()
@@ -31,15 +60,9 @@ preflight() {
         *) echo "Unknown START_STAGE: $start" >&2; exit 2 ;;
     esac
     [[ -n ${SLURM_JOB_ID:-} ]] || { echo 'Run on the allocated GPU node'; exit 2; }
-    gpu_info=$(timeout 30 nvidia-smi --query-gpu=name,uuid,memory.used --format=csv,noheader,nounits)
-    printf '%s\n' "$gpu_info"
-    mapfile -t gpu_ids < <(awk -F ', ' '/H200/ && $3 < 100 {print $2}' <<< "$gpu_info")
-    (( ${#gpu_ids[@]} == nproc && $(wc -l <<< "$gpu_info") == nproc )) || {
-        echo 'This workflow requires NPROC_PER_NODE visible and idle H200 GPUs'; exit 2;
-    }
+    wait_for_gpus
     export SINGULARITYENV_CUDA_VISIBLE_DEVICES="$(IFS=,; echo "${gpu_ids[*]}")"
     compat=()
-    driver=$(timeout 30 nvidia-smi --query-gpu=driver_version --format=csv,noheader | sort -u)
     if (( ${driver%%.*} < 580 )); then
         compat=(--env 'LD_LIBRARY_PATH=/usr/local/cuda/compat:$LD_LIBRARY_PATH')
     fi
@@ -99,6 +122,10 @@ train_grpo() {
     (( batch > 0 ))
     grpo_steps=$((train / batch))
 
+    if [[ -n ${grpo_initial:-} ]]; then
+        export SINGULARITYENV_KL_LOSS_COEF="$grpo_initial"
+        printf "grpo initial KL_LOSS_COEF=%s\n" "$grpo_initial" >> "$log/status.md"
+    fi
     mark grpo "train=$train val=$val batch=$batch steps=$grpo_steps max_prompt=$max_prompt max_response=$max_response"
     container bash -lc '
         ulimit -n 65536
@@ -115,6 +142,10 @@ train_grpo() {
             actor_rollout_ref.ref.fsdp_config.offload_policy="$POLICY_OFFLOAD" \
             actor_rollout_ref.model.enable_activation_offload=False
     ' _ "$model" "$adapter" "$log" "$container_work" "$batch" "$max_prompt" "$max_response" "$workflow" "$launcher" "$val" "${GRPO_KL_TARGET:-0.05}" > "$log/grpo_launcher.log" 2>&1
+    if [[ -n ${coefficient_tool:-} ]]; then
+        python3 "$coefficient_tool" "$log" grpo "$grpo_steps"
+    fi
+    unset SINGULARITYENV_KL_LOSS_COEF
 
     mark export_basic
     export_adapter grpo basic "$grpo_steps" > "$log/export_basic.log" 2>&1
@@ -160,7 +191,9 @@ generate_hindsight() {
     mark hindsight
     key=$(openssl rand -hex 24)
     if (( nproc == 2 )); then
-        topology=$(nvidia-smi topo -m | awk '$1 == "GPU0" {print $3}')
+        local first second
+        IFS=, read -r first second <<< "${SLURM_JOB_GPUS:-0,1}"
+        topology=$(nvidia-smi topo -m | awk -v row="GPU$first" -v col="GPU$second" 'NR==1 {for(i=1;i<=NF;i++) if ($i==col) idx=i+1} $1==row && idx {print $idx}')
         if [[ $topology != NV[0-9]* ]]; then
             port=7999
             ports=(8000 8001 7999)
@@ -205,6 +238,10 @@ train_opsd_and_package() {
     (( batch > 0 ))
     opsd_steps=$((rows / batch))
 
+    if [[ -n ${opsd_initial:-} ]]; then
+        export SINGULARITYENV_TEACHER_MIX_COEF="$opsd_initial"
+        printf "opsd initial TEACHER_MIX_COEF=%s\n" "$opsd_initial" >> "$log/status.md"
+    fi
     mark opsd "train=$rows batch=$batch steps=$opsd_steps"
     container bash -lc '
         ulimit -n 65536
@@ -221,6 +258,9 @@ train_opsd_and_package() {
             actor_rollout_ref.ref.fsdp_config.offload_policy="$POLICY_OFFLOAD" \
             actor_rollout_ref.rollout.max_num_batched_tokens=8192
     ' _ "$model" "$output/basic/lora_adapter" "$train_file" "$log" "$container_work" "$batch" "$workflow" "$repo/src" "$launcher" "${OPSD_KL_TARGET:-0.05}" > "$log/opsd_launcher.log" 2>&1
+    if [[ -n ${coefficient_tool:-} ]]; then
+        python3 "$coefficient_tool" "$log" opsd "$opsd_steps"
+    fi
 
     mark export_opsd
     export_adapter opsd opsd "$opsd_steps" > "$log/export_opsd.log" 2>&1

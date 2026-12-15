@@ -320,15 +320,24 @@ def _official_score(node: dict[str, Any], has_result: bool) -> float | None:
     score = float(score)
     return score if math.isfinite(score) else None
 
-def _self_metric(node: dict[str, Any], has_result: bool) -> float | None:
-    """Read the CV label when a measured or inherited outcome is available."""
+def _self_metric(node: dict[str, Any], has_result: bool, warmup_weight: float | None = None) -> float | None:
+    """Mix a finite warmup score into the CV label before reward normalization."""
     if not has_result:
         return None
     metric = node.get("metric")
     if metric is None:
         return None
     metric = float(metric)
-    return metric if math.isfinite(metric) else None
+    if not math.isfinite(metric):
+        return None
+    if warmup_weight is None or warmup_weight == 0:
+        return metric
+    warmup = node.get('metric_info/warmup/score')
+    if warmup is None:
+        warmup = ((node.get('metric_info') or {}).get('warmup') or {}).get('score')
+    if warmup is None or not math.isfinite(float(warmup)):
+        return metric
+    return (1 - warmup_weight) * metric + warmup_weight * float(warmup)
 
 def reward_from_score(score: float | None, metric_info: dict[str, Any]) -> float | None:
     """Normalise an official score against the competition's own thresholds.
@@ -359,6 +368,8 @@ def iter_samples(
     batch_key: str,
     batch_dir: Path | None = None,
     normalize_packages: bool = True,
+    *,
+    warmup_weight: float | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Yield one sample per recorded LLM call in *journal_path*.
 
@@ -392,7 +403,7 @@ def iter_samples(
             _official_score(terminal, terminal.get("is_buggy", True) is False) if terminal is not None else None
         )
         episode_metric = (
-            _self_metric(terminal, has_training_outcome(terminal)) if terminal is not None else None
+            _self_metric(terminal, has_training_outcome(terminal), warmup_weight) if terminal is not None else None
         )
         episode_reward = reward_from_score(episode_score, (terminal.get("metric_info") or {}) if terminal else {})
         episode_metric_reward = reward_from_score(episode_metric, (terminal.get("metric_info") or {}) if terminal else {})
@@ -478,6 +489,8 @@ def iter_episodes(
     batch_key: str,
     batch_dir: Path | None = None,
     normalize_packages: bool = True,
+    *,
+    warmup_weight: float | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Yield one record per episode, with all of its call-level samples.
 
@@ -493,6 +506,7 @@ def iter_episodes(
         batch_key=batch_key,
         batch_dir=batch_dir,
         normalize_packages=normalize_packages,
+        warmup_weight=warmup_weight,
     ):
         episode_id = sample["episode_id"]
         episode = episodes.setdefault(

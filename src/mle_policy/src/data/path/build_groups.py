@@ -37,7 +37,9 @@ def enumerate_paths(episodes):
         yield SolutionPath(tuple(reversed(chain)), metric, score if score is not None and isfinite(score) else None)
 
 
-def build(raw_dirs, output):
+def build(raw_dirs, output, *, warmup_weight=0.5):
+    if not 0 <= warmup_weight <= 1:
+        raise ValueError('warmup_weight must be in [0, 1]')
     output.mkdir(parents=True, exist_ok=True)
     groups = defaultdict(list)
     journals = sorted({path.resolve() for root in raw_dirs for path in big_journal.iter_journal_paths(root, big_journal.DEFAULT_JOURNAL_GLOB)})
@@ -47,7 +49,9 @@ def build(raw_dirs, output):
         for journal in journals:
             meta = read_run_meta(find_run_dir(journal))
             nodes = big_journal.read_nodes(journal)
-            episodes = list(big_journal.iter_episodes(journal, meta, batch_key='', nodes=nodes))
+            episodes = list(big_journal.iter_episodes(
+                journal, meta, batch_key='', nodes=nodes, warmup_weight=warmup_weight,
+            ))
             paths = list(enumerate_paths(episodes))
             namespace = str(journal)
             by_id = {episode['episode_id']: episode for episode in episodes}
@@ -70,7 +74,7 @@ def build(raw_dirs, output):
         for task, members in sorted(groups.items()):
             groupdata.write_jsonl(handle, dict(group_id=task, task=task, members=members))
     manifest = dict(journals=len(journals), groups=len(groups), paths=sum(map(len, groups.values())),
-                    normalize_packages=True)
+                    normalize_packages=True, warmup_weight=warmup_weight)
     groupdata.write_manifest(output, manifest)
     return manifest
 
@@ -79,5 +83,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
     parser.add_argument('raw_dirs', nargs='+', type=Path)
+    parser.add_argument('--warmup-weight', type=float, default=0.5, help='Warmup share of the episode metric (0–1)')
     args = parser.parse_args()
-    print(build(args.raw_dirs, args.output))
+    print(build(args.raw_dirs, args.output, warmup_weight=args.warmup_weight))

@@ -1,5 +1,7 @@
 # 按搜索路径分配训练权重
 
+`path.build_groups` 用 `--warmup-weight` 指定 warmup 占比 w（默认 0.5）。终点的 `episode_metric = (1-w) × CV + w × warmup`，再按原有奖牌线计算 `episode_metric_reward`。没有有效 warmup 分数时沿用 CV。`node_metric` 保留原始 CV，`episode_reward` 仍来自正式分。旧入口 `build_batch_groups` 只用 CV。
+
 `to_training` 按任务分组。`--lambda` 默认 **0.5**，每往下一层，单个后代对当前节点的权重减半。自身、子、孙的权重分别为 1、0.5、0.25，节点价值为奖励的加权和除以权重和。设为 1 时各层等权；设为 0 时只看自身，无自身分数的节点取基准值 1。
 
 默认使用 `--clip-top 5 --clip-bottom 5`，以组内第 5 高和第 5 低的路径奖励为上下界。超出范围的奖励取对应边界值，再把全组奖励归一化到均值 1。两端都设为 1 时不裁剪。

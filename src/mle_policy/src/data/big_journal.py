@@ -1,4 +1,5 @@
 from .journal import *
+from .journal import _self_metric
 
 JOURNAL_METRIC_INFO_KEYS = {
     "metric_info/competition_id", "metric_info/score", "metric_info/gold_threshold",
@@ -32,17 +33,6 @@ def _official_score(node: dict[str, Any], has_result: bool) -> float | None:
     return score if math.isfinite(score) else None
 
 
-def _self_metric(node: dict[str, Any], has_result: bool) -> float | None:
-    """Read the CV label when a measured or inherited outcome is available."""
-    if not has_result:
-        return None
-    metric = node.get("metric", None)
-    if metric is None:
-        return None
-    metric = float(metric)
-    return metric if math.isfinite(metric) else None
-
-
 def _recover_metric_info(node: dict[str, Any]) -> dict[str, Any]:
     """Return the metric_info dict, or an empty dict if the node did not run."""
     if node.get("metric_info/score", None) is not None or has_training_outcome(node):
@@ -58,6 +48,7 @@ def iter_samples(
     batch_dir: Path | None = None,
     normalize_packages: bool = True,
     *,
+    warmup_weight: float | None = None,
     nodes: list[dict[str, Any]] | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Yield one sample per recorded LLM call in *journal_path*.
@@ -93,7 +84,7 @@ def iter_samples(
             _official_score(terminal, terminal.get("is_buggy", True) is False) if terminal is not None else None
         )
         episode_metric = (
-            _self_metric(terminal, has_training_outcome(terminal)) if terminal is not None else None
+            _self_metric(terminal, has_training_outcome(terminal), warmup_weight) if terminal is not None else None
         )
         episode_reward = reward_from_score(episode_score, _recover_metric_info(terminal) if terminal else {})
         episode_metric_reward = reward_from_score(episode_metric, _recover_metric_info(terminal) if terminal else {})
@@ -179,6 +170,7 @@ def iter_episodes(
     batch_dir: Path | None = None,
     normalize_packages: bool = True,
     *,
+    warmup_weight: float | None = None,
     nodes: list[dict[str, Any]] | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Yield one record per episode, with all of its call-level samples.
@@ -195,6 +187,7 @@ def iter_episodes(
         batch_key=batch_key,
         batch_dir=batch_dir,
         normalize_packages=normalize_packages,
+        warmup_weight=warmup_weight,
         nodes=nodes,
     ):
         episode_id = sample["episode_id"]

@@ -48,6 +48,20 @@ def test_first_record_per_step_in_file_order(tmp_path, reader):
     assert reader.read_nodes(path) == [records[0], records[1], records[3]]
 
 
+@pytest.mark.parametrize('reader', [journal, big_journal])
+def test_episode_warmup_mix(reader):
+    node = {'metric': .8}
+    assert reader._self_metric(node, True, .5) == .8
+    if reader is big_journal:
+        node['metric_info/warmup/score'] = 0.0
+    else:
+        node['metric_info'] = {'warmup': {'score': 0.0}}
+    assert reader._self_metric(node, True) == .8
+    assert reader._self_metric(node, True, .25) == pytest.approx(.6)
+    assert reader._self_metric(node, True, 1) == 0
+    assert reader._self_metric(node, False, .5) is None
+
+
 def test_default_credit_settings():
     paths = [dict(episode_ids=list(range(depth)), metric=depth) for depth in range(1, 13)]
     assert assign_credit(paths, 2) == assign_credit(paths, 2, decay=0.5, clip_top=5, clip_bottom=5)

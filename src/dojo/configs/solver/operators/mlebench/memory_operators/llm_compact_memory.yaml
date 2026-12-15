@@ -8,7 +8,6 @@ memory:
     client: ???
     generation_kwargs:
       temperature: 0.2
-      max_tokens: 16384
   system_message_prompt_template:
     _target_: dojo.config_dataclasses.llm.jinjaprompt.JinjaPromptConfig
     template: |-

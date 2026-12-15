@@ -3,3 +3,5 @@ defaults:
 
 _target_: dojo.config_dataclasses.operators.memory.MemoryOpConfig
 memory_processor: llm_compact_memory
+memory_op_kwargs:
+  max_length: 60000

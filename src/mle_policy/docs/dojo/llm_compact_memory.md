@@ -6,7 +6,9 @@
 
 1. 第一次 draft 使用 `(No memory available.)`，跳过总结调用。之后每次 draft 或 improve 前，按当前搜索的 journal 写入顺序往回找最近一次 draft 或 improve，从它的用户 prompt 中取出当时的记忆。这里看的是搜索时间顺序，因此即使 MCTS 换了分支，也能带上刚试过的方案。
 2. 把旧记忆、任务描述、上一次 draft 或 improve 和此后所有 debug 的记录交给总结模型。每次尝试包含步骤和父节点编号、计划、执行分析、是否出错以及有效得分。debug 自己生成代码时仍使用原来的祖先节点记忆。
-3. 总结模型按方案合并记录，先列最佳可比结果，再保留各方案的关键差异、评估条件和准确得分。debug 只留反复出现的问题、影响复现的修复和未解决的障碍。长历史的目标是 5K–10K tokens，生成上限为 16,384 tokens，短历史按需总结。结果写入本轮 draft 或 improve 的用户 prompt，供下一轮继续更新。
+3. 总结模型按方案合并记录，先列最佳可比结果，再保留各方案的关键差异、评估条件和准确得分。debug 只留反复出现的问题、影响复现的修复和未解决的障碍。长历史的目标是 5K–10K tokens，短历史按需总结。结果写入本轮 draft 或 improve 的用户 prompt，供下一轮继续更新。
+
+生成长度交给 vLLM 控制。对 `parse_thinking_tags` 的返回文本只做长度裁剪，按 `solver.memory.memory_op_kwargs.max_length` 默认保留前 60,000 个字符。解析结果为空或含未闭合的 `<think>` 时也按相同规则处理。节点记录中的 `completion_text` 保留原始回复。
 
 例如，`draft → debug → debug → improve` 中，前两次尝试都因慢分词器缺少字符偏移而失败，换用快速分词器后验证集 Jaccard 为 0.713。送给 improve 的记忆只需保留“XLM-R，使用快速分词器获取字符偏移，验证集 Jaccard 0.713”。
 

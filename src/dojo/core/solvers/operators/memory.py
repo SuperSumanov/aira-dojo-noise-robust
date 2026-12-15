@@ -28,7 +28,7 @@ def create_solution_memory_op(cfg, task_description: str) -> Optional[SolutionMe
         llm = GenericLLM(cfg.operators["memory"])
 
         async def compact(journal, node=None):
-            return await llm_compact_memory(journal, llm, task_description)
+            return await llm_compact_memory(journal, llm, task_description, **cfg.memory.memory_op_kwargs)
 
         return compact
 
@@ -69,7 +69,7 @@ def create_memory_op(
 
 
 async def llm_compact_memory(
-    journal: Journal, llm: GenericLLM, task_description: str
+    journal: Journal, llm: GenericLLM, task_description: str, max_length: int
 ) -> tuple[str, Optional[dict]]:
     """Fold the last draft/improve and its subsequent debug attempts into the prior memory."""
     attempts = []
@@ -100,9 +100,7 @@ async def llm_compact_memory(
         "attempts": "\n\n".join(reversed(attempts)),
     })
     _, memory = parse_thinking_tags(output)
-    if not memory:
-        raise ValueError("Empty compact memory")
-    return memory, metrics
+    return memory[:max_length], metrics
 
 
 def truncate_string(s: str, max_prefix: int = 100, max_suffix: int = 100) -> str:

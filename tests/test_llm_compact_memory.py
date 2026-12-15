@@ -67,6 +67,18 @@ def test_compact_memory_round_trip(monkeypatch):
     node = Node(code="draft", plan="next", operators_used=["draft"], operators_metrics=[metrics])
     assert node.operators_used == ["draft", "memory"]
     assert node.operators_metrics[1]["completion_text"] == "summary two"
+    assert "max_tokens" not in client.query.await_args_list[1].kwargs
+    assert cfg.memory.memory_op_kwargs["max_length"] == 60000
+    cfg.memory.memory_op_kwargs["max_length"] = 8
+    raw = "<think>" + "reasoning" * 20000 + "</think>best=0.9 extra"
+    client.query.side_effect = [(raw, {}), ("<think>unfinished", {}), ("<think>done</think>", {})]
+    summary, record = asyncio.run(memory(journal))
+    assert summary == "best=0.9"
+    assert record["completion_text"] == raw
+    summary, _ = asyncio.run(memory(journal))
+    assert summary == "<think>u"
+    summary, _ = asyncio.run(memory(journal))
+    assert summary == ""
     saved = Journal()
     saved.append(node)
     restored = Journal.from_export_data(saved.export_data())

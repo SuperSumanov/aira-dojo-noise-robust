@@ -8,9 +8,9 @@ from ..to_grpo import group_advantages
 from .to_training import export_rows
 
 
-def to_training(dataset, output):
+def endpoint_plan(groups):
     plan = {}
-    for group in read_groups(dataset):
+    for group in groups:
         paths = group['members']
         metrics = [path['metric'] for path in paths]
         if len(set(metrics)) < 2:
@@ -19,7 +19,11 @@ def to_training(dataset, output):
         for path, advantage in zip(paths, advantages, strict=True):
             endpoint = path['episode_ids'][-1]
             plan[endpoint] = (group['group_id'], path['metric'], advantage)
-    return export_rows(dataset, output, plan, prefix='grpo_')
+    return plan
+
+
+def to_training(dataset, output):
+    return export_rows(dataset, output, endpoint_plan(read_groups(dataset)), prefix='grpo_')
 
 
 if __name__ == '__main__':

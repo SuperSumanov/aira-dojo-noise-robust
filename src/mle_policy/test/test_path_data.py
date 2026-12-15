@@ -9,7 +9,23 @@ from src.mle_policy.src.data.path_opsd.experience import collect
 from src.mle_policy.src.data.path.build_groups import build
 from src.mle_policy.src.data.path import to_training_grpo
 from src.mle_policy.src.data.path.to_training import assign_credit, to_training
-from src.mle_policy.src.others.adv_analysis.root_paths import evaluate, top_scores
+from src.mle_policy.src.others.adv_analysis.root_paths import evaluate, evaluate_grpo, top_scores
+
+
+def test_sweep_counts_signed_advantages_once_per_episode():
+    paths = [dict(episode_ids=list('abc'[:depth]), metric=depth, score=None) for depth in range(1, 4)]
+    report = evaluate([dict(members=paths)], beta=1, decay=0, clip_top=1, clip_bottom=1)
+    rewards, _, _ = assign_credit(paths, beta=1, decay=0, clip_top=1, clip_bottom=1)
+    assert report['episodes'] == 3
+    assert report['mean'] == pytest.approx((rewards[2] - 1) / 3)
+    assert report['median'] == pytest.approx(rewards[1] - rewards[0])
+
+
+def test_grpo_summary_uses_endpoint_not_path_sum():
+    paths = [dict(episode_ids=list('abc'[:depth]), metric=depth, score=None) for depth in range(1, 4)]
+    report = evaluate_grpo([dict(group_id='task', members=paths)])
+    assert report['mean'] == 0 and report['positive_paths'] == 1
+    assert report['metric'] == 3 and report['score'] is None
 
 
 def test_reference_levels_use_unweighted_paths_and_available_scores():

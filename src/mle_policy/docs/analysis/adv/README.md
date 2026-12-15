@@ -17,6 +17,10 @@
 
 ## 新数据：根路径 β 扫描
 
+`sweep` 每个 β 和 `grpo` 都提供 `episodes`、`mean`、`median`。统计时每个 episode 的有符号优势只计一次，包括零值和负值；路径法取单条边的优势，共享前缀不重复计数。
+
+`grpo` 复用 `path.to_training_grpo` 的组内验证分标准化。`mean`、`median` 每个可训练终点算一次；水位和有效路径数直接用终点正优势加权。`sweep` 中的路径法先累加边优势再取正部。两者都不按训练行数或回答长度加权。
+
 根路径训练默认 Chaii=1、TGS=1、Dog=2。扫描保留多个 β 作为对照，选择依据见 [β 调参建议](BETA_CHOICE.md)。
 
 输入是由 [根路径数据流程](../../data/path/README.md) 生成的某日目录；分析仅需其中的 `groups.jsonl`，不依赖 `training.jsonl` 或旧批次文件。

@@ -7,12 +7,13 @@
 import os
 import random
 import time
-from typing import Callable, Optional
+from typing import Optional
 
 import humanize
 from omegaconf import DictConfig
 
 from dojo.core.solvers.llm_helpers.generic_llm import GenericLLM
+from dojo.core.solvers.operators.memory import SolutionMemory
 from dojo.core.solvers.utils.journal import Journal, Node
 from dojo.core.solvers.utils.response import wrap_code
 from dojo.solvers.utils import Complexity
@@ -21,7 +22,7 @@ from dojo.solvers.utils import Complexity
 async def improve_op(
     improve_llm: GenericLLM,
     cfg: DictConfig,
-    memory_op: Optional[Callable[[Journal, Optional[Node]], str]],
+    memory_op: Optional[SolutionMemory],
     task_description: str,
     journal: Journal,
     input_node: Node,
@@ -35,9 +36,9 @@ async def improve_op(
     pkg_str = ", ".join([f"`{p}`" for p in pkgs])
 
     if memory_op is not None:
-        memory = memory_op(journal, input_node)
+        memory, memory_metrics = await memory_op(journal, input_node)
     else:
-        memory = ""
+        memory, memory_metrics = "", None
 
     exec_timeout = int(min(cfg.execution_timeout, remaining_time))
     steps_remaining = cfg.step_limit - step_count
@@ -68,4 +69,7 @@ async def improve_op(
     else:
         improve_data["data_overview"] = "(No data preview available)"
 
-    return await improve_llm(query_data=improve_data)
+    output, metrics = await improve_llm(query_data=improve_data)
+    if memory_metrics is not None:
+        metrics["memory_metrics"] = memory_metrics
+    return output, metrics

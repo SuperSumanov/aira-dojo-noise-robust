@@ -1,0 +1,5 @@
+defaults:
+  - /solver/operators@_global_.solver.operators: mlebench/memory_operators/llm_compact_memory
+
+_target_: dojo.config_dataclasses.operators.memory.MemoryOpConfig
+memory_processor: llm_compact_memory

@@ -26,7 +26,7 @@ from dojo.core.solvers.operators.core import execute_op_plan_code
 from dojo.core.solvers.operators.debug import debug_op
 from dojo.core.solvers.operators.draft import draft_op
 from dojo.core.solvers.operators.improve import improve_op
-from dojo.core.solvers.operators.memory import create_memory_op
+from dojo.core.solvers.operators.memory import create_memory_op, create_solution_memory_op
 from dojo.core.solvers.utils import data_preview
 from dojo.core.solvers.utils.journal import Journal, Node
 from dojo.core.solvers.utils.metric import MetricValue, WorstMetricValue
@@ -118,7 +118,7 @@ class Greedy(Solver):
         analyze_llm = GenericLLM(self.cfg.operators["analyze"])
 
         # Create the memory for operators
-        self.memory_op = create_memory_op(self.cfg.memory)
+        self.memory_op = create_solution_memory_op(self.cfg, self.task_desc)
         self.debug_memory_op = create_memory_op(self.cfg.debug_memory)
 
         # Then we create the operators

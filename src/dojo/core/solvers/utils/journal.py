@@ -70,6 +70,10 @@ class Node(DataClassJsonMixin):
     is_buggy: bool = field(default=None, kw_only=True, compare=False)  # type: ignore
 
     def __post_init__(self) -> None:
+        if self.operators_metrics and "memory_metrics" in self.operators_metrics[0]:
+            self.operators_used.append("memory")
+            self.operators_metrics.append(self.operators_metrics[0].pop("memory_metrics"))
+
         # Check if parents is not none.
         if self.parents is not None:
             # Check it has a length>0

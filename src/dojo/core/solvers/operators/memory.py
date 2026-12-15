@@ -4,27 +4,42 @@
 # This source code is licensed under the license found in the
 # LICENSE file in the root directory of this source tree.
 
-import os
-import time
-from typing import Any, Callable, Optional
-from xml.etree.ElementInclude import include
-
-import humanize
-import hydra
-from omegaconf import DictConfig, OmegaConf
+import logging
+import re
+from typing import Awaitable, Callable, Optional
 
 from dojo.core.solvers.llm_helpers.generic_llm import GenericLLM
 from dojo.core.solvers.utils.journal import Journal, Node
-from dojo.core.solvers.utils.response import wrap_code
+from dojo.core.solvers.utils.response import parse_thinking_tags
 from dojo.config_dataclasses.operators.memory import MemoryOpConfig
-
-import logging
 
 log = logging.getLogger(__name__)
 
 
 # Memory Op Factory
 ############################################
+SolutionMemory = Callable[[Journal, Optional[Node]], Awaitable[tuple[str, Optional[dict]]]]
+
+
+def create_solution_memory_op(cfg, task_description: str) -> Optional[SolutionMemory]:
+    if cfg.memory is None:
+        return None
+    if cfg.memory.memory_processor == "llm_compact_memory":
+        llm = GenericLLM(cfg.operators["memory"])
+
+        async def compact(journal, node=None):
+            return await llm_compact_memory(journal, llm, task_description)
+
+        return compact
+
+    processor = create_memory_op(cfg.memory)
+
+    async def summarize(journal, node=None):
+        return processor(journal, node), None
+
+    return summarize
+
+
 def create_memory_op(
     cfg: Optional[MemoryOpConfig],
 ) -> Callable[[Journal, Optional[Node]], str]:
@@ -51,6 +66,43 @@ def create_memory_op(
 
 # Memory Processors
 ############################################
+
+
+async def llm_compact_memory(
+    journal: Journal, llm: GenericLLM, task_description: str
+) -> tuple[str, Optional[dict]]:
+    """Fold the last draft/improve and its subsequent debug attempts into the prior memory."""
+    attempts = []
+    for node in reversed(journal.nodes):
+        if not node.operators_used:
+            continue
+        operation = node.operators_used[0]
+        if operation not in ("draft", "improve", "debug"):
+            continue
+        score = node.metric.value if not node.is_buggy and node.metric is not None else None
+        attempts.append(
+            f"Step {node.step} ({operation}), parents: {[parent.step for parent in node.parents or []]}\n"
+            f"Plan: {node.plan}\nAnalysis: {node.analysis}\nBuggy: {node.is_buggy}\nScore: {score}"
+        )
+        if operation != "debug":
+            break
+    else:
+        return "(No memory available.)", None
+
+    prompt = node.operators_metrics[0]["prompt_messages"][1]["content"]
+    match = re.search(r"^# PREVIOUSLY EXPLORED (?:IMPROVEMENT )?IDEAS\n````markdown\n(.*?)\n````$", prompt, re.M | re.S)
+    if not match:
+        raise ValueError(f"Missing memory section in {operation} prompt at step {node.step}")
+
+    output, metrics = await llm(query_data={
+        "task_desc": task_description,
+        "previous_memory": match.group(1),
+        "attempts": "\n\n".join(reversed(attempts)),
+    })
+    _, memory = parse_thinking_tags(output)
+    if not memory:
+        raise ValueError("Empty compact memory")
+    return memory, metrics
 
 
 def truncate_string(s: str, max_prefix: int = 100, max_suffix: int = 100) -> str:

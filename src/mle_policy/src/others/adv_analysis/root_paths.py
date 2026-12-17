@@ -1,4 +1,4 @@
-"""Sweep beta using positive signed path sums and report weight concentration."""
+"""Report positive path weights and weighted scores from exported training advantages."""
 
 import argparse
 import json
@@ -7,8 +7,6 @@ from statistics import fmean, median
 from pathlib import Path
 
 from ...data.groupdata import read_groups
-from ...data.path.to_training import add_credit_args, assign_credit
-from ...data.path.to_training_grpo import endpoint_plan
 
 
 def top_scores(groups):
@@ -28,30 +26,32 @@ def top_scores(groups):
     return result
 
 
-def evaluate(groups, beta, **credit):
-    weighted = []
-    episode_advantages = []
-    for group in groups:
-        paths = group['members']
-        _, _, advantages = assign_credit(paths, beta, **credit)
-        episode_advantages.extend(advantages.values())
-        for path in paths:
-            weight = fsum(advantages[key] for key in path['episode_ids'])
-            if weight > 0:
-                weighted.append((path, weight))
-    return dict(beta=beta, **summarize(groups, weighted, episode_advantages))
+def read_advantages(training):
+    advantages = {}
+    with training.open(encoding='utf-8') as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            episode_id = row['episode_id']
+            if episode_id in advantages and advantages[episode_id] != row['advantage']:
+                raise ValueError(f'Inconsistent advantage for episode {episode_id}')
+            advantages[episode_id] = row['advantage']
+    return advantages
 
 
-def evaluate_grpo(groups):
-    plan = endpoint_plan(groups)
-    advantages = {key: entry[2] for key, entry in plan.items()}
+def evaluate(groups, advantages):
+    episode_ids = {episode_id for group in groups for path in group['members'] for episode_id in path['episode_ids']}
+    missing = episode_ids - advantages.keys()
+    if missing:
+        raise ValueError(f'Missing advantages for episodes: {sorted(missing)[:3]}')
     weighted = []
     for group in groups:
         for path in group['members']:
-            weight = advantages.get(path['episode_ids'][-1], 0)
+            weight = fsum(advantages[key] for key in path['episode_ids'])
             if weight > 0:
                 weighted.append((path, weight))
-    return summarize(groups, weighted, advantages.values())
+    return summarize(groups, weighted, [advantages[key] for key in sorted(episode_ids)])
 
 
 def summarize(groups, weighted, advantages):
@@ -69,11 +69,8 @@ def summarize(groups, weighted, advantages):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('dataset', type=Path)
-    parser.add_argument('--beta', type=float, nargs='+', default=[0, .125, .25, .5, 1, 2, 4])
-    add_credit_args(parser)
     args = parser.parse_args()
     groups = read_groups(args.dataset)
-    credit = dict(decay=args.decay, clip_top=args.clip_top, clip_bottom=args.clip_bottom)
-    sweep = [evaluate(groups, beta, **credit) for beta in sorted(set(args.beta))]
-    report = dict(top_scores=top_scores(groups), grpo=evaluate_grpo(groups), sweep=sweep, credit=credit)
+    advantages = read_advantages(args.dataset / 'training.jsonl')
+    report = dict(top_scores=top_scores(groups), training=evaluate(groups, advantages))
     print(json.dumps(report, indent=2, allow_nan=False))

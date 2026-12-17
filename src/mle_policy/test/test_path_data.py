@@ -1,4 +1,5 @@
 import json
+import statistics
 
 import pytest
 
@@ -9,23 +10,40 @@ from src.mle_policy.src.data.path_opsd.experience import collect
 from src.mle_policy.src.data.path.build_groups import build
 from src.mle_policy.src.data.path import to_training_grpo
 from src.mle_policy.src.data.path.to_training import assign_credit, to_training
-from src.mle_policy.src.others.adv_analysis.root_paths import evaluate, evaluate_grpo, top_scores
+from src.mle_policy.src.others.adv_analysis.root_paths import evaluate, read_advantages, top_scores
 
 
-def test_sweep_counts_signed_advantages_once_per_episode():
+def test_evaluate_reads_exported_episode_advantages(tmp_path):
     paths = [dict(episode_ids=list('abc'[:depth]), metric=depth, score=None) for depth in range(1, 4)]
-    report = evaluate([dict(members=paths)], beta=1, decay=0, clip_top=1, clip_bottom=1)
-    rewards, _, _ = assign_credit(paths, beta=1, decay=0, clip_top=1, clip_bottom=1)
+    training = tmp_path / 'training.jsonl'
+    rows = [
+        dict(episode_id='a', advantage=0.5), dict(episode_id='b', advantage=-1.0),
+        dict(episode_id='c', advantage=0.75), dict(episode_id='a', advantage=0.5),
+    ]
+    training.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    report = evaluate([dict(members=paths)], read_advantages(training))
     assert report['episodes'] == 3
-    assert report['mean'] == pytest.approx((rewards[2] - 1) / 3)
-    assert report['median'] == pytest.approx(rewards[1] - rewards[0])
+    assert report['mean'] == pytest.approx(statistics.fmean([0.5, -1.0, 0.75]))
+    assert report['median'] == pytest.approx(0.5)
+    assert report['positive_paths'] == 2
+    assert report['effective_paths'] == pytest.approx(1.8)
+    assert report['metric'] == pytest.approx(5 / 3)
+    assert report['score'] is None
 
 
-def test_grpo_summary_uses_endpoint_not_path_sum():
-    paths = [dict(episode_ids=list('abc'[:depth]), metric=depth, score=None) for depth in range(1, 4)]
-    report = evaluate_grpo([dict(group_id='task', members=paths)])
-    assert report['mean'] == 0 and report['positive_paths'] == 1
-    assert report['metric'] == 3 and report['score'] is None
+def test_read_advantages_rejects_conflicting_duplicates(tmp_path):
+    training = tmp_path / 'training.jsonl'
+    training.write_text('{"episode_id":"a","advantage":1}\n{"episode_id":"a","advantage":2}\n')
+    with pytest.raises(ValueError, match='Inconsistent advantage'):
+        read_advantages(training)
+
+
+def test_evaluate_requires_all_path_episodes(tmp_path):
+    training = tmp_path / 'training.jsonl'
+    training.write_text('{"episode_id":"a","advantage":1}\n')
+    groups = [dict(members=[dict(episode_ids=['a', 'b'], metric=1, score=None)])]
+    with pytest.raises(ValueError, match='Missing advantages'):
+        evaluate(groups, read_advantages(training))
 
 
 def test_reference_levels_use_unweighted_paths_and_available_scores():
@@ -64,7 +82,7 @@ def test_episode_warmup_mix(reader):
 
 def test_default_credit_settings():
     paths = [dict(episode_ids=list(range(depth)), metric=depth) for depth in range(1, 13)]
-    assert assign_credit(paths, 2) == assign_credit(paths, 2, decay=0.5, clip_top=5, clip_bottom=5)
+    assert assign_credit(paths, 2) == assign_credit(paths, 2, decay=0.25, clip_top=5, clip_bottom=5)
 
 
 def test_distance_decay_and_rank_clipping():
@@ -92,7 +110,7 @@ def test_tree_values_count_internal_solutions_once():
     assert values['root'] == pytest.approx((rewards[0] + rewards[1]) / 2)
     for path in paths:
         assert sum(advantages[key] for key in path['episode_ids']) == pytest.approx(values[path['episode_ids'][-1]] - 1)
-    assert evaluate([dict(members=paths)], beta=0, **credit)['positive_paths'] == 0
+    assert evaluate([dict(members=paths)], {key: 0.0 for key in advantages})['positive_paths'] == 0
 
 
 def test_build_groups_across_directories_and_export_once(tmp_path, run_writer, node_builder):
@@ -120,6 +138,9 @@ def test_build_groups_across_directories_and_export_once(tmp_path, run_writer, n
     rows = [json.loads(line) for line in (out / 'training.jsonl').read_text().splitlines()]
     assert {row['operator'] for row in rows} == {'draft', 'improve'}
     assert len({row['sample_id'] for row in rows}) == 4
+    advantages = [row['advantage'] for row in rows]
+    assert statistics.fmean(advantages) == pytest.approx(0)
+    assert statistics.stdev(advantages) == pytest.approx(1, abs=1e-6)
     top = [json.loads(line) for line in (out / 'top20_advantage.jsonl').read_text().splitlines()]
     assert [row['sample_id'] for row in top] == [row['sample_id'] for row in sorted(
         rows, key=lambda row: row['advantage'], reverse=True)]

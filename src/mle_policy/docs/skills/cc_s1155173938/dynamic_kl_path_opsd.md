@@ -33,7 +33,7 @@ GRPO_KL_TARGET=0.05 OPSD_KL_TARGET=0.05 \
 
 Hindsight 启动前检查双卡拓扑。无 NVLink 时各卡启动一个 TP=1 副本（端口 8000、8001，各最多 16 个序列），复用旧流程的 `mle_policy.src.data.hindsight.router` 在本机 7999 端口按在途请求数分发；客户端总并发仍为 32。有 NVLink 时沿用单实例 TP=2，监听 8000。副本日志为 `hindsight_server_0.log`、`hindsight_server_1.log`，router 日志为 `hindsight_router.log`；单实例日志为 `hindsight_server.log`。
 
-1. **根组与路径优势**：从原始 journal 重建 `LOG/dataset/{groups,samples}.jsonl`，用同一 β 计算验证分映射、节点价值和边优势，生成 `sweep.json` 与带优势的 `training.jsonl`。后面的 OPSD 也读取同一批根组和同一 β。
+1. **根组与路径优势**：从原始 journal 重建 `LOG/dataset/{groups,samples}.jsonl`，用同一 β 计算验证分映射、节点价值和边优势，导出带优势的 `training.jsonl`（advantage 做样本级零均值、单位标准差缩放），再读取它和 `groups.jsonl` 生成 `sweep.json` 的路径加权指标。OPSD 抽样仍按同一 β 重新分配未缩放的边优势，也读取同一批根组和同一 β。
 2. **离线 GRPO**：把 `training.jsonl` 转为 `LOG/parquet/train.parquet`，用记录中的 prompt、回答和优势更新 LoRA。根路径流程只导出训练集，关闭验证。最后一个 checkpoint 合并并导出到 `OUT/basic/lora_adapter`。
 3. **路径经验提炼**：按上面的拓扑规则在同一节点启动 vLLM。把路径上带符号的优势相加，其正部归一化为概率，每批可放回抽 32 条路径。`debug` 从实际失败到成功修复提炼，与相邻 episode 的 `improve` 并行；更长区间用本次抽样的两个重叠子区间经验和终点代码合并。同一路径抽到两次就并行生成两套经验。经验只给教师，学生用起点原 prompt。按 GRPO `train.parquet` 行数的一半（向下取整）生成经验后关 vLLM，再按师生输入长度过滤；用 `train.jsonl` 实际保留的行训练，不补抽。`PATH_OPSD_SEED` 默认 0；先看 `LOG/path_opsd_data/pairs.sampling.json`，确实过于集中再设 `PATH_OPSD_MAX_DRAWS` 限制单路径抽中次数。
 4. **OPSD 与发布**：加载 `OUT/basic/lora_adapter` 初始化学生，用带经验的教师指导学生当前采样的回答。训练后导出完整 adapter 到 `OUT/opsd/lora_adapter`，裁剪出 `OUT/opsd/lora_adapter_vllm` 用于搜索部署，并打包成 `OUT/opsd/lora_adapter_vllm.tar.gz`。流程会解包检查权重并将 SHA-256 写入 `LOG/package.sha256`。
@@ -42,13 +42,13 @@ Hindsight 启动前检查双卡拓扑。无 NVLink 时各卡启动一个 TP=1 �
 
 长度过滤后不足 640 行时，保留 `parquet/train.unique.parquet`，按种子 0 均匀复制、随机补余数并打乱到 640 行。`source_sample_id` 保留来源，`sample_id` 唯一，复制统计见 `parquet/expansion.json`。空集报错。batch 64 时为 10 步，OPSD 据此生成 320 条候选。
 
-`dataset/sweep.json` 的 `top_scores.metric` 给出验证分排名水位，`sweep` 包含 β=0.5、1、2、4 和实际训练值。
+`dataset/sweep.json` 的 `top_scores.metric` 给出验证分排名水位，`training` 记录当前 `training.jsonl` 的路径加权指标。要比较其他 β，用 `to_training --beta` 导出对应 `training.jsonl` 后再跑 `root_paths`。
 
 ## 超参和跨轮调整
 
 | 参数 | 首轮设置与理由 |
 |---|---|
-| `PATH_BETA` | 按 `groups.jsonl` 中的任务名默认选 Chaii=1、TGS=1、Dog=2。优先让路径正权重加权的验证分接近当批可打分路径的 Top 20% 等权平均，同时检查权重有没有集中到极少数路径。换一轮数据可复查水位和集中度，不必为单纯推高加权分而增大 β。显式设置 `PATH_BETA` 可覆盖默认值。 |
+| `PATH_BETA` | 按 `groups.jsonl` 中的任务名默认选 Chaii=2、TGS=2、Dog=4。优先让路径正权重加权的验证分接近当批可打分路径的 Top 20% 等权平均，同时检查权重有没有集中到极少数路径。换一轮数据可复查水位和集中度，不必为单纯推高加权分而增大 β。显式设置 `PATH_BETA` 可覆盖默认值。 |
 | `GRPO_KL_TARGET` / `OPSD_KL_TARGET` | 首轮均为 0.05；分阶段记录、分阶段调。相同漂移下，提高目标会减弱底模拉回力度。 |
 | `DYNAMIC_KL_SMOOTHING` / `DYNAMIC_KL_GAIN` | 专用 launcher 默认 0.4 / 0.075。前者为本批观测在 EMA 中的权重，后者控制单步系数的调整幅度。短轮用这组值比旧的 0.2 / 0.05 响应更快。 |
 | GRPO KL / OPSD `TEACHER_MIX_COEF` | GRPO 的显式 KL 系数初值 0.01；OPSD 的带经验教师中，当前 actor 份额从 0.95 起步（底模份额 0.05），以减轻底模回拉，控制器调的是与它互补的底模份额。OPSD 额外的固定 KL loss 默认关闭。 |

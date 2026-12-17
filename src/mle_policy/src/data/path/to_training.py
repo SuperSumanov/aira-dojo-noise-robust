@@ -3,15 +3,15 @@
 import argparse
 from collections import defaultdict
 from heapq import heappush, heapreplace
-from math import exp, isfinite
+from math import exp, isfinite, sqrt
 from pathlib import Path
-from statistics import fmean, pstdev
+from statistics import fmean, pstdev, variance
 
 from .. import groupdata
 from ..selection import default_operators, training_messages
 
 DEFAULT_BETA = 1.0
-DEFAULT_DECAY = 0.5
+DEFAULT_DECAY = 0.25
 DEFAULT_CLIP_TOP = 5
 DEFAULT_CLIP_BOTTOM = 5
 
@@ -72,34 +72,44 @@ def to_training(dataset, output, beta, **credit):
 def export_rows(dataset, output, plan, *, prefix=''):
     operators = default_operators() - {'analysis'}
     normalize_packages = groupdata.read_manifest(dataset)['normalize_packages']
-    count = 0
+    rows = []
+    for sample in groupdata.iter_samples(dataset):
+        if sample['operator'] not in operators or sample['episode_id'] not in plan:
+            continue
+        group_id, value, advantage = plan[sample['episode_id']]
+        row = {
+            'sample_id': sample['sample_id'], 'episode_id': sample['episode_id'], 'group_id': group_id,
+            'batch': '', 'split': 'train', 'task': sample['task'], 'operator': sample['operator'],
+            'prompt': training_messages(sample, normalize_packages), 'completion': sample['completion'],
+            'reward': value, 'advantage': advantage,
+        }
+        rows.append((row, sample))
+
+    # Sample-level whitening, matching verl's masked_whiten in compute_gae_advantage_return.
+    advantages = [row['advantage'] for row, _ in rows]
+    if advantages:
+        mean = fmean(advantages)
+        scale = sqrt(variance(advantages) + 1e-8)
+        for row, _ in rows:
+            row['advantage'] = (row['advantage'] - mean) / scale
+
     extremes = {'top': [], 'bottom': []}
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open('w', encoding='utf-8') as handle:
-        for sample in groupdata.iter_samples(dataset):
-            if sample['operator'] not in operators or sample['episode_id'] not in plan:
-                continue
-            group_id, value, advantage = plan[sample['episode_id']]
-            row = {
-                'sample_id': sample['sample_id'], 'episode_id': sample['episode_id'], 'group_id': group_id,
-                'batch': '', 'split': 'train', 'task': sample['task'], 'operator': sample['operator'],
-                'prompt': training_messages(sample, normalize_packages), 'completion': sample['completion'],
-                'reward': value, 'advantage': advantage,
-            }
+        for count, (row, sample) in enumerate(rows):
             groupdata.write_jsonl(handle, row)
             if sample['node_is_buggy'] is False:
                 for name, heap in extremes.items():
-                    entry = (advantage if name == 'top' else -advantage, -count, row, sample)
+                    entry = (row['advantage'] if name == 'top' else -row['advantage'], -count, row, sample)
                     if len(heap) < 20:
                         heappush(heap, entry)
                     elif entry > heap[0]:
                         heapreplace(heap, entry)
-            count += 1
     for name, heap in extremes.items():
         with output.with_name(f'{prefix}{name}20_advantage.jsonl').open('w', encoding='utf-8') as handle:
             for _, _, row, sample in sorted(heap, reverse=True):
                 groupdata.write_jsonl(handle, {**sample, **row})
-    return count
+    return len(rows)
 
 
 if __name__ == '__main__':

@@ -43,9 +43,9 @@ import sys
 
 with open(sys.argv[1]) as groups:
     task, = {json.loads(line)['task'] for line in groups}
-print({'chaii-hindi-and-tamil-question-answering': 1,
-       'tgs-salt-identification-challenge': 1,
-       'dog-breed-identification': 2}[task])
+print({'chaii-hindi-and-tamil-question-answering': 2,
+       'tgs-salt-identification-challenge': 2,
+       'dog-breed-identification': 4}[task])
 PYTHON
     )
 fi
@@ -55,8 +55,8 @@ if [[ $start == prepare_data ]]; then
     (
         source "$base/miniconda3/bin/activate" aira-dojo
         export PYTHONPATH="$repo/src"
-        python -m mle_policy.src.others.adv_analysis.root_paths "$data" --beta 0.5 1 2 4 "$beta" "${credit[@]}" > "$data/sweep.json"
         python -m mle_policy.src.data.path.to_training "$data" --beta "$beta" "${credit[@]}"
+        python -m mle_policy.src.others.adv_analysis.root_paths "$data" > "$data/sweep.json"
     ) >> "$log/data.log" 2>&1
     train_grpo "$data/training.jsonl" "$training_scripts/run_qwen3_8_27b_grpo_thinking_fsdp_lora.sh" 64 --train-only
 fi

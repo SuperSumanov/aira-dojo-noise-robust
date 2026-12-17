@@ -2,11 +2,13 @@
 
 `path.build_groups` 用 `--warmup-weight` 指定 warmup 占比 w（默认 0.5）。终点的 `episode_metric = (1-w) × CV + w × warmup`，再按原有奖牌线计算 `episode_metric_reward`。没有有效 warmup 分数时沿用 CV。`node_metric` 保留原始 CV，`episode_reward` 仍来自正式分。旧入口 `build_batch_groups` 只用 CV。
 
-`to_training` 按任务分组。`--lambda` 默认 **0.5**，每往下一层，单个后代对当前节点的权重减半。自身、子、孙的权重分别为 1、0.5、0.25，节点价值为奖励的加权和除以权重和。设为 1 时各层等权；设为 0 时只看自身，无自身分数的节点取基准值 1。
+`to_training` 按任务分组。`--lambda` 默认 **0.25**，每往下一层，单个后代对当前节点的权重乘 0.25。自身、子、孙的权重分别为 1、0.25、0.0625，节点价值为奖励的加权和除以权重和。设为 1 时各层等权；设为 0 时只看自身，无自身分数的节点取基准值 1。
 
 默认使用 `--clip-top 5 --clip-bottom 5`，以组内第 5 高和第 5 低的路径奖励为上下界。超出范围的奖励取对应边界值，再把全组奖励归一化到均值 1。两端都设为 1 时不裁剪。
 
-`assign_credit()`、命令行和完整流程共用上述默认值。可通过 `PATH_LAMBDA`、`PATH_CLIP_TOP`、`PATH_CLIP_BOTTOM` 分别覆盖，路径统计、训练数据导出和 OPSD 抽样会一起生效。`top20_advantage.jsonl` 和 `bottom20_advantage.jsonl` 只收录非 buggy 样本。
+`export_rows` 在写训练行前对所有导出样本（一次 LLM 调用一行）的 `advantage` 做样本级标准化：`(A - mean) / sqrt(var + 1e-8)`，方差按 `n - 1` 计算，和 verl 的 `masked_whiten` 一致。统计按样本行数计，所以同一 episode 的多条调用会重复计入。`reward` 仍是节点价值，不参与这步缩放。
+
+`assign_credit()`、命令行和完整流程共用上述默认值。可通过 `PATH_LAMBDA`、`PATH_CLIP_TOP`、`PATH_CLIP_BOTTOM` 分别覆盖，训练数据导出、基于导出数据的路径统计和 OPSD 抽样会一起生效。`top20_advantage.jsonl` 和 `bottom20_advantage.jsonl` 只收录非 buggy 样本。
 
 对照命令 `python -m mle_policy.src.data.path.to_training_grpo DATASET` 用组内终点验证分减均值、除以样本标准差。每个终点只给对应 episode 赋值，跳过无分差组。输出 `training_grpo.jsonl` 和 `grpo_` 前缀的两份检查文件。
 
@@ -89,23 +91,23 @@ PYTHONPATH=src/mle_policy python -m src.data.path.build_groups \
 
 ### 2. 导出训练样本
 
-**输入：** 根组目录下的 `groups.jsonl`、`samples.jsonl` 和 `manifest.json`，以及 β。按 [各任务的 β 调参建议](../../analysis/adv/BETA_CHOICE.md) 选值，并用 `--beta` 显式传入。脚本未传 `--beta` 时仍默认用 1；下面用 Dog 的建议值 2 演示。
+**输入：** 根组目录下的 `groups.jsonl`、`samples.jsonl` 和 `manifest.json`，以及 β。按 [各任务的 β 调参建议](../../analysis/adv/BETA_CHOICE.md) 选值，并用 `--beta` 显式传入。脚本未传 `--beta` 时仍默认用 1；下面用 Dog 的建议值 4 演示。
 
 ```bash
 PYTHONPATH=src/mle_policy python -m src.data.path.to_training \
-  data/mle_policy/dataset/path/1115 --beta 2
+  data/mle_policy/dataset/path/1115 --beta 4
 ```
 
 **逻辑：**
 
-1. 两条路径的例子使用 `--beta 1 --clip-top 1 --clip-bottom 1`，保留默认 `--lambda 0.5`。默认的两端第 5 名要求组内至少有 9 条路径。例中两个终点标准分是 −1 和 +1，奖励约为 0.2384 和 1.7616。
-2. `e1` 的价值为 `(0.2384 + 0.5 × 1.7616) / 1.5 ≈ 0.7461`，`e2` 的价值是 1.7616。用未舍入的价值计算，边优势分别为 −0.2539 和 +1.0155。
-3. `to_training` 按 `episode_id` 取出 V 和 A，填到每条入选调用的 `reward` 和 `advantage`。同一 episode 有多条入选调用时，它们共享这两个值。只导出 `draft`、`debug`、`improve` 和 `crossover`；这个筛选发生在分配优势之后。`training_messages` 清洗 prompt（整理包列表，去掉提案类调用的搜索记忆，必要时补齐 system/user 结构），completion 原样保留。边优势保留正负号，零值也不会被导出器过滤。
+1. 两条路径的例子使用 `--beta 1 --clip-top 1 --clip-bottom 1`，保留默认 `--lambda 0.25`。默认的两端第 5 名要求组内至少有 9 条路径。例中两个终点标准分是 −1 和 +1，奖励约为 0.2384 和 1.7616。
+2. `e1` 的价值为 `(0.2384 + 0.25 × 1.7616) / 1.25 ≈ 0.5430`，`e2` 的价值是 1.7616。用未舍入的价值计算，未归一化的边优势分别为 −0.4570 和 +1.2186；两条导出样本做样本级标准化后约为 −0.7071 和 +0.7071。
+3. `to_training` 按 `episode_id` 取出 V 和 A，填入每条入选调用的 `reward` 和 `advantage`，再对导出样本的 `advantage` 做上面的样本级标准化。同一 episode 有多条入选调用时共享同一个未归一化边优势，标准化时每条调用各计一次。只导出 `draft`、`debug`、`improve` 和 `crossover`；这个筛选发生在分配优势之后。`training_messages` 清洗 prompt（整理包列表，去掉提案类调用的搜索记忆，必要时补齐 system/user 结构），completion 原样保留。标准化保持样本间排序，但会平移零点，因此单个样本的正负号可能变化；零值样本不会被导出器过滤。
 
 **输出：** 默认写 `training.jsonl`，可用 `--output` 改路径；命令打印写入的行数。例中 `s2` 的训练行如下（数值四舍五入）：
 
 ```jsonl
-{"sample_id":"s2","episode_id":"e2","group_id":"g1","batch":"","split":"train","task":"dog-breed-identification","operator":"improve","prompt":[{"role":"system","content":"改进现有方案。"},{"role":"user","content":"这是 draft 和执行反馈。"}],"completion":"改进后的方案…","reward":1.7616,"advantage":1.0155}
+{"sample_id":"s2","episode_id":"e2","group_id":"g1","batch":"","split":"train","task":"dog-breed-identification","operator":"improve","prompt":[{"role":"system","content":"改进现有方案。"},{"role":"user","content":"这是 draft 和执行反馈。"}],"completion":"改进后的方案…","reward":1.7616,"advantage":0.7071}
 ```
 
 真实的 1115 数据导出 524 行。路径流程直接从根组导出，不经过旧流程的 `aggregate_groups` 或 `split`；所有行都标为 `train`，如需训练内验证，另行提供验证集。

@@ -1,9 +1,11 @@
 ---
 name: automated-grpo-opsd-pipeline
-description: 在 cc_s1155173938 的训练环境中，用已收集的 MLE journal 完成每日 GRPO、hindsight 生成、OPSD、LoRA 导出和打包，并持续监控和处理运行故障。用户要求执行这套管线或继续某一轮时使用。
+description: 全流程详版，采用上一版 GRPO 样本和 hindsight 经验构建方式。在 cc_s1155173938 的训练环境中，用已收集的 MLE journal 完成每日 GRPO、hindsight 生成、OPSD、LoRA 导出和打包，并持续监控和处理运行故障。用户要求执行这套管线或继续某一轮时使用。
 ---
 
 # 每日 GRPO → hindsight → OPSD → LoRA 包
+
+**定位：全流程详版。** 本文使用上一版的数据构建方式，完整说明环境准备、离线 GRPO、经验提炼、OPSD、监控、故障恢复和 LoRA 发布。复现上一版时按本文运行；按搜索路径计算优势并提炼经验时，使用 [Path 简版](path_grpo_opsd.md) 的入口和数据目录，环境与运维步骤仍参考本文。
 
 用户准备好一天的 journal 后，执行并监控到最终压缩包可交付。以
 `data/augmented_mle_critic/raw_journal/wh/1112` 为例。本文按用户指定位置保存；

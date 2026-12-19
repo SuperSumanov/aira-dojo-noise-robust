@@ -1,5 +1,7 @@
 # 动态 KL：控制策略相对底模的漂移
 
+> **失败的尝试，仅存档供参考。** 控制平均 KL 的模型在完全健康的 KL 值出现了阻止超长和循环输出的行为。本文记录实验时的实现与参数。
+
 ## 1. 控制目标
 
 目标是让**策略相对固定底模的漂移统计量的滑动平均**靠近 `dynamic_kl.target`。它控制的是漂移的**水平**，不是让漂移以固定速度增长，也不是限制当前策略和上一步策略的距离。滑动平均和限幅是为了让反馈少追逐单批噪声。训练仍由原有的优势驱动；这里调节的是模型偏离底模时，拉回它的力道。
@@ -89,7 +91,7 @@ TRAIN_FILE=/path/to/filtered/train.jsonl TEACHER_MIX_COEF=0.95 KL_LOSS_COEF=0 \
 bash my_scripts/train/mle_policy_dk/2xh200/run_qwen3_8_27b_opsd_fsdp_lora.sh
 ```
 
-`MODEL_PATH` 指向原始底模；继续训练换 `LORA_ADAPTER_PATH`，不要把已合并的上一轮权重当原始参考。两条脚本固定使用动态 recipe。通过 `DYNAMIC_KL_TARGET`、`DYNAMIC_KL_GAIN` 和 `DYNAMIC_KL_SMOOTHING` 配置控制器，上下界可用尾部 Hydra 参数覆盖。原两卡脚本仍使用固定系数。整流程入口见[根路径与动态 KL 流程](../../skills/cc_s1155173938/dynamic_kl_path_opsd.md)，用 `GRPO_KL_TARGET` 和 `OPSD_KL_TARGET` 分别设目标。
+`MODEL_PATH` 指向原始底模；继续训练换 `LORA_ADAPTER_PATH`，不要把已合并的上一轮权重当原始参考。两条脚本固定使用动态 recipe。通过 `DYNAMIC_KL_TARGET`、`DYNAMIC_KL_GAIN` 和 `DYNAMIC_KL_SMOOTHING` 配置控制器，上下界可用尾部 Hydra 参数覆盖。原两卡脚本仍使用固定系数。整流程入口见[根路径与动态 KL 流程](../../skills/cc_s1155173938/path_grpo_opsd.md)，用 `GRPO_KL_TARGET` 和 `OPSD_KL_TARGET` 分别设目标。
 
 ### 只设 target 就够吗？
 

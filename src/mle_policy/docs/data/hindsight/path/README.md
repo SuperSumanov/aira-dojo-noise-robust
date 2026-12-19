@@ -80,7 +80,7 @@ python -m my_recipes.mle_opsd.filter_dataset \
 
 [`root_path/pipeline.sh`](../../../../scripts/workflow/grpo_opsd/root_path/pipeline.sh) 读取 `LOG/parquet/train.parquet` 计算半量预算，并调用 [`common.sh`](../../../../scripts/workflow/grpo_opsd/common.sh)：`generate_hindsight()` 启动本机 vLLM、执行一次生成、关闭服务；`train_opsd_and_package()` 执行一次流程级过滤，读取 `train.jsonl` 的实际行数，加载 `OUT/basic/lora_adapter` 启动 OPSD。默认 batch 为 64，例如 425 行全保留对应 6 个完整 batch。训练 recipe 在启动 Ray 前还会按最终 Hydra 配置对输入做长度复核；这一步不调用经验生成。训练完成后导出 `OUT/opsd/lora_adapter` 和部署用压缩包。
 
-完整命令、训练超参和每轮归档约定见[全流程 skill](../../../skills/cc_s1155173938/dynamic_kl_path_opsd.md)。已有 GRPO adapter 时，`START_STAGE=hindsight` 跳过 GRPO，从头生成本次经验；用新目录做独立对照时，将原先的 `dataset/`、`parquet/` 和 `basic/` 作为起点，不复制旧经验产物。
+完整命令、训练超参和每轮归档约定见[Path 流程简版](../../../skills/cc_s1155173938/path_grpo_opsd.md)。已有 GRPO adapter 时，`START_STAGE=hindsight` 跳过 GRPO，从头生成本次经验；用新目录做独立对照时，将原先的 `dataset/`、`parquet/` 和 `basic/` 作为起点，不复制旧经验产物。
 
 ## 4. Chaii 1209：半量样本统计
 

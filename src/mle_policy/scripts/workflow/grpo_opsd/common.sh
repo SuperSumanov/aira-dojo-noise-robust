@@ -54,7 +54,7 @@ preflight() {
             fi
             [[ ! -e "$output/basic" && ! -e "$output/opsd" ]]
             ;;
-        hindsight)
+        hindsight|opsd)
             [[ -s "$output/basic/lora_adapter/adapter_config.json" && ! -e "$output/opsd" ]]
             ;;
         *) echo "Unknown START_STAGE: $start" >&2; exit 2 ;;
@@ -122,10 +122,6 @@ train_grpo() {
     (( batch > 0 ))
     grpo_steps=$((train / batch))
 
-    if [[ -n ${grpo_initial:-} ]]; then
-        export SINGULARITYENV_KL_LOSS_COEF="$grpo_initial"
-        printf "grpo initial KL_LOSS_COEF=%s\n" "$grpo_initial" >> "$log/status.md"
-    fi
     mark grpo "train=$train val=$val batch=$batch steps=$grpo_steps max_prompt=$max_prompt max_response=$max_response"
     container bash -lc '
         ulimit -n 65536
@@ -135,18 +131,12 @@ train_grpo() {
         export TRAIN_BATCH_SIZE="$5" PPO_MINI_BATCH_SIZE="$5" MAX_PROMPT_LENGTH="$6" MAX_RESPONSE_LENGTH="$7"
         export MICRO_BATCH_SIZE_PER_GPU=2 TOTAL_EPOCHS=1 RESUME_MODE=disable
         export PYTHONPATH="$8" RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO=0
-        export DYNAMIC_KL_TARGET="${11}"
         if [[ ${10} == 0 ]]; then export TEST_FREQ=-1 VAL_FILE="$3/parquet/train.parquet"; fi
         bash "$9" \
             actor_rollout_ref.actor.fsdp_config.offload_policy="$POLICY_OFFLOAD" \
             actor_rollout_ref.ref.fsdp_config.offload_policy="$POLICY_OFFLOAD" \
             actor_rollout_ref.model.enable_activation_offload=False
-    ' _ "$model" "$adapter" "$log" "$container_work" "$batch" "$max_prompt" "$max_response" "$workflow" "$launcher" "$val" "${GRPO_KL_TARGET:-0.05}" > "$log/grpo_launcher.log" 2>&1
-    if [[ -n ${coefficient_tool:-} ]]; then
-        python3 "$coefficient_tool" "$log" grpo "$grpo_steps"
-    fi
-    unset SINGULARITYENV_KL_LOSS_COEF
-
+    ' _ "$model" "$adapter" "$log" "$container_work" "$batch" "$max_prompt" "$max_response" "$workflow" "$launcher" "$val" > "$log/grpo_launcher.log" 2>&1
     mark export_basic
     export_adapter grpo basic "$grpo_steps" > "$log/export_basic.log" 2>&1
 }
@@ -230,18 +220,16 @@ filter_hindsight() {
 
 train_opsd_and_package() {
     local launcher=$1 batch=$2 train_file rows opsd_steps archive
-    mark filter
     train_file="$(dirname "$pairs")/train.jsonl"
-    filter_hindsight
+    if [[ $start != opsd ]]; then
+        mark filter
+        filter_hindsight
+    fi
     rows=$(wc -l < "$train_file")
     if (( rows < batch )); then batch=$((rows / (nproc * 2) * (nproc * 2))); fi
     (( batch > 0 ))
     opsd_steps=$((rows / batch))
 
-    if [[ -n ${opsd_initial:-} ]]; then
-        export SINGULARITYENV_TEACHER_MIX_COEF="$opsd_initial"
-        printf "opsd initial TEACHER_MIX_COEF=%s\n" "$opsd_initial" >> "$log/status.md"
-    fi
     mark opsd "train=$rows batch=$batch steps=$opsd_steps"
     container bash -lc '
         ulimit -n 65536
@@ -249,7 +237,6 @@ train_opsd_and_package() {
         export MODEL_PATH="$1" LORA_ADAPTER_PATH="$2" TRAIN_FILE="$3"
         export LOG_FILE="$4/opsd.log" CKPTS_DIR="$5/opsd" EXPERIMENT_NAME="OPSD-${5##*/}"
         export PYTHONPATH="$7:$8" RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO=0 VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=1800
-        export DYNAMIC_KL_TARGET="${10}"
         export TRAIN_BATCH_SIZE="$6" MICRO_BATCH_SIZE_PER_GPU=2 TOTAL_EPOCHS=1 SAVE_FREQ=5
         export MAX_PROMPT_LENGTH=24566 TEACHER_MAX_PROMPT_LENGTH=24566 MAX_RESPONSE_LENGTH=32768 MAX_TEACHER_LENGTH=57334
         bash "$9" \
@@ -257,10 +244,8 @@ train_opsd_and_package() {
             actor_rollout_ref.actor.fsdp_config.offload_policy="$POLICY_OFFLOAD" \
             actor_rollout_ref.ref.fsdp_config.offload_policy="$POLICY_OFFLOAD" \
             actor_rollout_ref.rollout.max_num_batched_tokens=8192
-    ' _ "$model" "$output/basic/lora_adapter" "$train_file" "$log" "$container_work" "$batch" "$workflow" "$repo/src" "$launcher" "${OPSD_KL_TARGET:-0.05}" > "$log/opsd_launcher.log" 2>&1
-    if [[ -n ${coefficient_tool:-} ]]; then
-        python3 "$coefficient_tool" "$log" opsd "$opsd_steps"
-    fi
+    ' _ "$model" "$output/basic/lora_adapter" "$train_file" "$log" "$container_work" "$batch" "$workflow" "$repo/src" "$launcher" > "$log/opsd_launcher.log" 2>&1
+    cp "$work/opsd/metrics.jsonl" "$log/opsd_metrics.jsonl"
 
     mark export_opsd
     export_adapter opsd opsd "$opsd_steps" > "$log/export_opsd.log" 2>&1

@@ -13,14 +13,15 @@ def expand_train(path: Path) -> None:
     size = pq.read_metadata(train).num_rows
     if not size:
         raise ValueError('No GRPO rows after filtering')
-    if size >= 640:
+    min_rows = 128
+    if size >= min_rows:
         return
     table = pq.read_table(train)
     ids = table['sample_id'].to_pylist()
     if len(set(ids)) != size or not all(ids):
         raise ValueError('Expected unique GRPO source IDs')
     rng = Random(0)
-    copies, extra = divmod(640, size)
+    copies, extra = divmod(min_rows, size)
     indices = list(range(size)) * copies + rng.sample(range(size), extra)
     rng.shuffle(indices)
     expanded = table.take(indices)
@@ -30,7 +31,7 @@ def expand_train(path: Path) -> None:
     pq.write_table(expanded, path / 'expanded.parquet')
     train.replace(path / 'train.unique.parquet')
     (path / 'expanded.parquet').replace(train)
-    report = dict(unique_rows=size, train_rows=640, seed=0, full_copies=copies, extra_rows=extra)
+    report = dict(unique_rows=size, train_rows=min_rows, seed=0, full_copies=copies, extra_rows=extra)
     (path / 'expansion.json').write_text(json.dumps(report, indent=2) + '\n')
     print(report)
 

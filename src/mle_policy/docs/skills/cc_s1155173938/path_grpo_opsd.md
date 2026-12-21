@@ -12,9 +12,11 @@ Path 的 GRPO 和 OPSD 都用 batch 64、学习率 `1.4e-5`。OPSD 沿用 Chaii 
 ## 两份数据怎么变了
 
 - **GRPO**：从 journal 重建根节点到各次尝试的搜索路径。同一任务跨机器、跨起始提示合为一组，用验证分估计节点价值，给每条父子边分配优势。标准化后的优势写入 `dataset/training.jsonl`，转成 `parquet/train.parquet`，只训练不验证。
-- **OPSD**：用同一批路径和同一个 `PATH_BETA`，把沿途带符号的边优势相加，按正值大小有放回抽样。`debug` 从失败和修复中提炼经验，`improve` 从路径区间提炼经验。学生读区间起点的原始提示，教师额外读经验。候选条数为 GRPO 训练行数的一半向下取整，长度过滤后按实际保留量训练。详见 [路径经验构建](../../data/hindsight/path/README.md)。
+- **OPSD**：用同一批路径和同一个 `PATH_BETA`，按指数奖励给价值高于父节点的终点分配配额。单 episode 和跨 episode 共享配额，统一提炼决策、证据、实现指南和避坑建议。学生读区间起点的原始提示，教师额外读经验。候选条数为 GRPO 训练行数的一半向下取整，长度过滤后按实际保留量训练。详见 [路径经验构建](../../data/hindsight/path/README.md)。
 
 ## 启动
+
+`root_path/pipeline.sh` 直接调用 `mle_policy.src.data.path.to_training` 和 `mle_policy.src.data.path_opsd.build_dataset`，两者共用按距离衰减的虚拟根价值。默认 Chaii、TGS 用 β=2，Dog 用 β=4。GRPO 转 Parquet 后仅在不足 128 行时由 `expand-train` 重复抽样补到 128 行。OPSD 预算按补齐后的行数计算。路径内从末尾向根选择起点，优先保留较晚的决策。生成后检查 `path_opsd_data/pairs.sampling.json` 的 `endpoint_quotas` 和 `endpoint_rows`；统计根节点起点占比时，在 `pairs.jsonl` 中比较 `span[0] == path[0]`。
 
 在已分配两张空闲 H200 的计算节点、仓库根目录执行。入口负责启动本机数据环境和训练容器。首轮第二个参数传空字符串，后续轮次传上一轮完整的 `opsd/lora_adapter`。
 

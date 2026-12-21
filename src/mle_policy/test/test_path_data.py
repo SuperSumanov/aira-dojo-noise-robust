@@ -97,6 +97,16 @@ def test_distance_decay_and_rank_clipping():
         assign_credit(paths, 2, clip_top=3, clip_bottom=3)
 
 
+@pytest.mark.parametrize('decay', [0, .25, 1])
+def test_virtual_root_uses_discounted_endpoints_without_self_reward(decay):
+    paths = [dict(episode_ids=list(chain), metric=metric) for metric, chain in enumerate(['a', 'b', 'bc'])]
+    rewards, values, advantages = assign_credit(paths, 1, decay=decay, clip_top=1, clip_bottom=1)
+    baseline = (rewards[0] + rewards[1] + decay * rewards[2]) / (2 + decay)
+    for key in ('a', 'b'):
+        assert advantages[key] == pytest.approx(values[key] - baseline)
+    assert advantages['c'] == pytest.approx(values['c'] - values['b'])
+
+
 def test_tree_values_count_internal_solutions_once():
     paths = [
         dict(episode_ids=['root'], metric=0, score=2),
@@ -144,10 +154,10 @@ def test_build_groups_across_directories_and_export_once(tmp_path, run_writer, n
     top = [json.loads(line) for line in (out / 'top20_advantage.jsonl').read_text().splitlines()]
     assert [row['sample_id'] for row in top] == [row['sample_id'] for row in sorted(
         rows, key=lambda row: row['advantage'], reverse=True)]
-    episodes, pool = collect(out, beta=1, **credit)
-    assert sorted(len(chain) for chain, _ in pool) == [1, 2, 2]
-    assert all(weight > 0 for _, weight in pool)
-    assert all(episode in episodes for chain, _ in pool for episode in chain)
+    episodes, pool, weights = collect(out, beta=1, **credit)
+    assert weights and all(weight > 0 for weight in weights.values())
+    assert all(episode in episodes for chain in pool for episode in chain)
+    assert {span[-1] for _, spans in pool.values() for span in spans} == set(weights)
     bottom = [json.loads(line) for line in (out / 'bottom20_advantage.jsonl').read_text().splitlines()]
     assert [row['advantage'] for row in bottom] == sorted(row['advantage'] for row in rows)
     assert to_training_grpo.to_training(out, out / 'training_grpo.jsonl') == 4

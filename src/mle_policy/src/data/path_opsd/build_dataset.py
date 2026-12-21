@@ -1,4 +1,4 @@
-"""Generate debug and layered shortcut hints on credit-weighted path draws."""
+"""Generate one hindsight context per planned, endpoint-budgeted row."""
 
 import argparse
 import asyncio
@@ -6,122 +6,68 @@ from collections import Counter
 import hashlib
 import json
 from pathlib import Path
-from random import Random
 
 from ..big_journal import read_nodes
 from ..groupdata import write_jsonl
 from ..journal import find_run_dir
 from ..path.to_training import DEFAULT_BETA, add_credit_args
-from .experience import candidates, collect, generate_hint
+from .experience import collect, generate_hint, sample_rows
 
 
 def identity(*parts):
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
 
-async def sample_rows(eligible, *, target, seed, max_path_draws, expand, batch_size):
-    rng = Random(seed)
-    draws = Counter()
-    draw_index = 0
-    rows = []
-    while len(rows) < target and eligible:
-        batch = []
-        for _ in range(batch_size):
-            if not eligible:
-                break
-            paths, weights = zip(*eligible.items())
-            chain, = rng.choices(paths, weights=weights)
-            draws[chain] += 1
-            batch.append((draw_index, chain))
-            draw_index += 1
-            if draws[chain] == max_path_draws:
-                del eligible[chain]
-        results = await asyncio.gather(*(expand(index, chain) for index, chain in batch))
-        for (index, chain), candidates in zip(batch, results, strict=True):
-            if not candidates and len(chain) < 2:
-                eligible.pop(chain, None)
-            rng.shuffle(candidates)
-            for candidate in candidates[:target - len(rows)]:
-                rows.append(dict(candidate, path=list(chain), draw_index=index,
-                                 sample_id=identity(len(rows), index, chain, candidate['hint_id'])))
-            if len(rows) == target:
-                break
-    if len(rows) != target:
-        raise ValueError(f'Only generated {len(rows)} of {target} rows; check the path cap and eligible paths')
-    return rows, draws
-
-
-async def generate_path_hints(jobs, nodes, clients):
-    """Submit in dependency order; only overlapping shortcuts wait for each other."""
-    tasks, shortcuts = [], {}
-    async with asyncio.TaskGroup() as group:
-        for job in jobs:
-            dependencies = [shortcuts[span] for span in job.dependencies]
-            task = group.create_task(generate_hint(job, nodes, clients[job.kind], dependencies))
-            tasks.append(task)
-            if job.kind == 'improve':
-                shortcuts[job.span] = task
-    return [task.result() for task in tasks]
-
-
-def training_row(seed, draw_index, chain, job, model, hint):
-    sample = job.sample
-    key = identity(seed, draw_index, chain, sample['sample_id'], job.kind, job.span, model)
-    return dict(hint_id=key, hint_model=model, hindsight_context=hint,
-                source_sample_id=sample['sample_id'], source_journal=str(sample['source_journal']),
-                node_step=sample['node_step'], operator=sample['operator'],
-                experience_kind=job.kind, span=list(job.span), prompt=sample['prompt'])
-
-
 async def build(args):
     from ..hindsight.client import ModelClient
 
     credit = dict(decay=args.decay, clip_top=args.clip_top, clip_bottom=args.clip_bottom)
-    episodes, pool = collect(args.path_dataset, args.beta, **credit)
+    episodes, pool, weights = collect(args.path_dataset, args.beta, **credit)
+    plan, quotas, draws = sample_rows(pool, weights, args.target_rows, args.seed, args.max_path_draws)
     requests = asyncio.Semaphore(args.concurrency)
-    configs, clients, journals = {}, {}, {}
+    clients, journals = {}, {}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     generated = 0
 
-    def client_for(journal, operator):
-        key = journal, operator
-        if key not in clients:
-            if journal not in configs:
-                configs[journal] = json.loads((find_run_dir(journal) / 'dojo_config.json').read_text())
-            config = dict(configs[journal]['solver']['operators'][operator]['llm']['client'])
+    async def generate(draw_index, chain, span):
+        nonlocal generated
+        journal = Path(episodes[chain[0]][0]['source_journal'])
+        if journal not in clients:
+            run = json.loads((find_run_dir(journal) / 'dojo_config.json').read_text())
+            config = dict(run['solver']['operators']['improve']['llm']['client'])
             if args.base_url is not None:
                 config['base_url'] = args.base_url
             if args.model_id is not None:
                 config['model_id'] = args.model_id
-            clients[key] = ModelClient(config, requests)
-        return clients[key]
-
-    async def expand(draw_index, chain):
-        nonlocal generated
-        journal = Path(episodes[chain[0]][0]['source_journal'])
-        if journal not in journals:
+            clients[journal] = ModelClient(config, requests)
             journals[journal] = {node['step']: node for node in read_nodes(journal)}
-        nodes = journals[journal]
-        jobs = candidates(chain, episodes, nodes)
-        models = {kind: client_for(journal, kind) for kind in {job.kind for job in jobs}}
-        hints = await generate_path_hints(jobs, nodes, models)
-        generated += len(jobs)
-        if generated // 32 > (generated - len(jobs)) // 32:
+        client = clients[journal]
+        sample, hint = await generate_hint(span, episodes, journals[journal], client)
+        generated += 1
+        if generated % 32 == 0:
             print(f'Generated {generated} hints', flush=True)
-        return [training_row(args.seed, draw_index, chain, job, models[job.kind].model, hint)
-                for job, hint in zip(jobs, hints, strict=True) if hint]
+        key = identity(args.seed, draw_index, chain, span, client.model)
+        return dict(hint_id=key, hint_model=client.model, hindsight_context=hint,
+                    sample_id=identity(key, sample['sample_id']), source_sample_id=sample['sample_id'],
+                    source_journal=str(journal), node_step=sample['node_step'], operator=sample['operator'],
+                    experience_kind='single' if len(span) == 1 else 'cross', span=list(span),
+                    path=list(chain), draw_index=draw_index, prompt=sample['prompt'])
 
-    rows, draws = await sample_rows(dict(pool), target=args.target_rows, seed=args.seed,
-                                    max_path_draws=args.max_path_draws, expand=expand, batch_size=32)
+    rows = await asyncio.gather(*(generate(*job) for job in plan))
     with args.output.open('w', encoding='utf-8') as handle:
         for row in rows:
             write_jsonl(handle, row)
     counts = Counter(tuple(row['path']) for row in rows)
     report = dict(rows=len(rows), seed=args.seed, beta=args.beta, **credit, max_path_draws=args.max_path_draws,
-                  positive_paths=len(pool), distinct_hints=len({row['hint_id'] for row in rows}),
+                  eligible_endpoints=len(weights), endpoint_quotas=quotas,
+                  endpoint_rows=dict(Counter(row['span'][-1] for row in rows)),
+                  start_rows=dict(Counter(row['span'][0] for row in rows)),
+                  root_rows=dict(Counter(row['path'][0] for row in rows)),
+                  distinct_spans=len({tuple(row['span']) for row in rows}),
+                  distinct_hints=len({row['hint_id'] for row in rows}),
                   experience_kinds=dict(Counter(row['experience_kind'] for row in rows)),
                   paths=[dict(episodes=list(chain), draws=count, rows=counts[chain])
-                         for chain, count in draws.most_common()])
+                         for chain, count in draws.items()])
     args.output.with_suffix('.sampling.json').write_text(json.dumps(report, indent=2) + '\n')
     print(f'Generated {generated} hints; wrote {len(rows)} rows', flush=True)
 

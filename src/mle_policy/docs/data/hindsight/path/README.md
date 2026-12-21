@@ -1,43 +1,27 @@
-# 路径 OPSD：从已走过的路径提炼捷径
+# 路径 OPSD：按终点质量分配经验条数
 
-历史搜索往往先走弯路，再找到能跑通或验证分更高的实现。路径 OPSD 把其中可复用的排错办法和改进步骤提炼成经验。训练时，学生只看搜索当时的原始 prompt，生成自己的回答；教师多看一段经验，对学生生成的同一份回答提供 token 级指导。历史终点代码用于**提炼经验**，不作为学生需要照抄的答案。整条路径的验证分决定抽样倾向；路径一旦抽中，其 `improve` 区间不再额外做父、子、孙比分筛选，也不要求区间内逐步涨分。
+学生只读起始决策的原始 prompt，教师额外读一段 hindsight context。终点代码用来提炼经验。**终点奖励决定一份实现值得学多少次，节点价值决定从哪些决策开始学。**
 
-## 1. 从根组到加权路径抽样
+## 1. 先定配额，再选择起点
 
-输入是路径数据构建产出的 `groups.jsonl` 和 `samples.jsonl`，以及它们指向的原始 journal。一个 episode 是一次 `draft` 或 `improve` 尝试及其后续修复；一条路径是从根出发到某个可打分终点的有序 episode 列表。`groups.jsonl` 按根组织候选路径，每个成员有 `episode_ids` 和终点 `metric`；`samples.jsonl` 则提供各 episode 的原始消息、节点编号和 `source_journal`。单独搬走这两个 JSONL 而没有原始 journal，仍无法提炼经验：代码和执行反馈是从 journal 读取的。
+[`experience.py`](../../../../src/data/path_opsd/experience.py) 从 `groups.jsonl` 读路径，从 `samples.jsonl` 索引每次调用。一个 episode 包含一次提案及其后续修复；内部节点只要有可打分的实现，也可以是一条路径的终点。GRPO 与 OPSD 共用[路径奖励和价值计算](../../path/README.md)：R 是当前实现的指数奖励，V 是自身与后代奖励按距离衰减后的加权平均。下文均比较标准化前的 V。
 
-[`experience.py` 的 `collect()`](../../../../src/data/path_opsd/experience.py) 先用 `episode_id` 索引样本，再逐根组调用离线训练的 [`assign_credit()`](../../../../src/data/path/to_training.py)。它在组内按 β 将验证分映射为均值为 1 的终点奖励，用经过该 episode 的候选终点奖励均值作为节点价值，用子价值减父价值作为带符号的边优势。整条路径先把带符号的优势相加，再取正部；所有根组剩下的路径一起抽样：
+1. **分配终点配额。** 只保留 `V > V(parent)` 的终点。将各任务组内均值为 1 的 R 汇总，按 `目标行数 × R / 所有合格终点的 R 之和` 分配。先向下取整，余下的行按小数部分从大到小补齐，同余量用 seed 随机打破平局。每个终点在所有路径上共用一个配额。
+2. **扫描每条路径。** 对每个起点 i，若 `V(i) > V(parent)`，加入单 episode 候选 `i → i`，即使一次就运行成功也可入选。再从下一步开始，取第一个 `V(j) > max(V(i), V(parent))` 的终点，加入跨 episode 候选 `i → j`。第一步的 parent 是虚拟根。即使 i 自身退步，也可以用后续更好的解指导它。
+3. **按路径终点 R 加权抽取。** 每轮无放回。路径内从末尾向根依次处理起点，优先把有限的终点配额给较晚的决策。每段经验仍按时间正序提炼。同一段在不同路径上只用一次。耗尽当轮可用组合后才允许重复，每次都重新提炼。`--max-path-draws` 限制每条路径累计有效抽取次数；若无法配满，在调用模型前报错。
 
-$$
-P(\pi)=\frac{[\sum_{e\in\pi} A(e)]_+}{\sum_{\pi'}[\sum_{e\in\pi'} A(e)]_+}.
-$$
+例如 `A(1.2) → B(0.7) → C(1.0) → D(1.5)`，括号内是 V。B 没有自身样本，C 虽然比 B 好，仍低于 B 开始前的 A，所以跨段取 B → D。C → C、C → D 也有资格。B → D、C → D 和 D → D 共享 D 的配额。
 
-路径净优势等于终点 episode 的价值减去空根的价值 1，中间的价值差相消。比如两条路径的边优势分别是 `(+0.6, −0.2)` 和 `(+0.3, −0.5)`，只有第一条以权重 `0.4` 入池。代码用 `random.choices(..., weights=...)` 直接消费正权重，无需先存一列概率。没有正权路径时，生成器报错；β 的选择参见[调参记录](../../../analysis/adv/BETA_CHOICE.md)。
+## 2. 从实际轨迹生成经验
 
-[`build_dataset.py` 的 `sample_rows()`](../../../../src/data/path_opsd/build_dataset.py) 每批抽最多 **32 次**，默认可放回；`draw_index` 标识一次抽样，不标识一条唯一路径。每次抽中都展开并发起新的模型请求，同一批抽中同一路径两次，就总结两套经验。`--max-path-draws` 是可选的单路径抽样上限；达到后从候选池移除该路径。批内按抽样顺序读取结果，每条路径的候选行用同一个 seeded RNG 打乱后收录，收够 `--target-rows` 即停止。只有一个 episode 且没产出 debug 经验的路径会退出后续抽样池；如果候选耗尽仍达不到生成目标，直接报错。这里的停止条件针对**过滤前**的行数，训练长度过滤后不会再抽。
+[`build_dataset.py`](../../../../src/data/path_opsd/build_dataset.py) 先排定全部行，再按 `source_journal` 读取原始 journal。单段和跨段都用 `improve` 客户端，从起始 prompt、区间内依次出现的 plan、执行输出、analysis、bug 状态和最后一个 episode 的终点代码提炼。超过 20 步时复用 `regenerate.summarize_trajectory`，每 10 步总结一次，再合并笔记。所有请求共享 `--concurrency` 并发上限。最终提炼遇到结构化输出无效或正文为空时关闭 thinking 重试。
 
-## 2. 每次抽样如何生成经验
+提示词假设 agent 只看到起始 prompt，要求 `hint` 写清四件事：
 
-**Debug：每次抽中路径时，每个 episode 至多生成一条。** [`candidates()`](../../../../src/data/path_opsd/experience.py) 只选成功的终点 `debug`，要求它唯一的父节点失败且在同一 episode 的样本中。[`extract_hint()`](../../../../src/data/hindsight/regenerate.py) 使用 episode 起始 `draft` 或 `improve` 的原 prompt、完整轨迹和最终代码。训练行的 `prompt`、`source_sample_id`、`node_step` 和 `operator` 都指向起点，`experience_kind` 为 `debug`。
-
-**Improve：从区间起点直接走到区间终点。** [`experience.py`](../../../../src/data/path_opsd/experience.py) 的 `intervals()` 枚举所有连续区间，长度从 2 开始。以 `e1 → e2 → e3 → e4` 为例：
-
-| 请求 | 提炼模型的输入 | 产出训练行配对的原 prompt |
-|---|---|---|
-| `h12`、`h23`、`h34` | `extract_hint()` 读取起点原 prompt、两个 episode 的完整轨迹和后者的终点代码 | 分别取 `e1`、`e2`、`e3` 的起始 `draft` 或 `improve` |
-| `h123`、`h234` | 各自的起点原 prompt，加 `h12 + h23` 或 `h23 + h34`，再给各自终点 `e3` 或 `e4` 的代码 | 分别取 `e1`、`e2` 的起始 prompt |
-| `h1234` | `e1` 的起点原 prompt、`h123 + h234` 和 `e4` 的终点代码 | 取 `e1` 的起始 prompt |
-
-相邻两个 episode 走[通用 hindsight 提炼](../hindsight.md)：`extract_hint("improve", ...)` 使用起点的 `draft` 或 `improve` 原 prompt 和两条轨迹。路径抽样决定哪些区间参与提炼，这里没有调用 `improve_evidence()` 做三代分数筛选。三个及以上 episode 才走 `shortcut_messages()` → `extract_shortcut()`，以起点原 prompt 为 `start_prompt`。训练行的 `prompt` 保留起点原输入，`hindsight_context` 保存提炼结果。
-
-较长区间不重新发送整段搜索历史。模型把两个重叠区间的建议与终点实现核对，保留能直接采用的实现选择、坑点和检查办法。每个区间各自出行，所以长度为 $n$ 的路径有 $n(n-1)/2$ 条 `improve` 经验，另加符合条件的 `debug` 请求；抽样概率是**路径**层面的，不等于训练行所占比例。仅对三个及以上 episode 的区间，提炼返回 `{"hint":"..."}`；`extract_shortcut()` 遇到推理耗尽而正文为空时，关闭 thinking 再请求一次。它不把空建议当训练行，也不会因此重跑整轮。
-
-### 并发边界与性能检查
-
-- `sample_rows()` 用 `asyncio.gather()` 同时展开一批抽样；重复路径没有合并，也没有经验缓存或从旧输出恢复的逻辑。`build()` 复用的是 journal 索引和模型客户端，不是模型回答。
-- `candidates()` 先列出每条经验的起点、区间及依赖。`generate_path_hints()` 再用 `TaskGroup` 提交该次抽样的所有任务。`debug` 与所有相邻区间 `improve` 立即就绪，互不等待；`h123` 只等待本次抽样的 `h12` 和 `h23`，不等 `h34`，也不等任何 `debug`。`intervals()` 的层序用于建立依赖和保持输出顺序，不是层间屏障。
-- 所有客户端共用一个 `asyncio.Semaphore`；`--concurrency 32` 限制客户端同时执行的请求。全流程双卡无 NVLink 时走 router，每卡一个 TP=1 副本，各最多 16 个序列；单实例最多 32 个序列。上限不代表两卡始终有 32 个请求在解码。当前还有**批间屏障**：整批展开完成后才抽下一批；最后一批也可能生成比实际收录更多的经验。
-- 用 `hindsight_server.log` 或两个 `hindsight_server_*.log` 看 `Running`、`Waiting` 和生成吞吐，用 `hindsight.log` 的 `Generated ... hints` 看单位时间完成的提炼次数，并检查空正文重试。双副本时也可查 router 的 `/health` 看两边的在途请求数。`Running` 长时间低、`Waiting` 为 0，先查客户端供给或批尾长请求；不要仅凭 GPU 功率判断。相比单看 token/s，单位时间生成的可用经验和最终保留的训练行更接近实际成本。
+- **决策**：推荐哪种符合起始约束的实现。
+- **证据和失败尝试**：引用观察到的结果。证据不足时标为 hindsight 建议，避免把一组修改的收益归因给其中某一步。
+- **详细实现指南**：写到无需看到终点代码就能实现，包括相关 API、数据形状、配置和验证步骤。
+- **潜在 bug 和预防**：按条件说明触发方式、症状、修复和检查。例如“若需要字符偏移，使用 fast tokenizer 并先检查 offset mapping”，而非“你的 tokenizer 已经报错”。
 
 ## 3. 分步运行和检查产物
 
@@ -55,10 +39,10 @@ PYTHONPATH=src python -m mle_policy.src.data.path_opsd.build_dataset \
 `--target-rows` 是过滤前的行数预算。全流程入口取离线 GRPO 训练行数的一半，向下取整；例如 850 行对应 425 行。`pairs.jsonl` 在整轮生成完成后写出。提前中断时，日志里的已完成计数不代表有可用的 JSONL。每行是一条经验与一个原 prompt 的配对，例如（ID 和内容缩写）：
 
 ```json
-{"draw_index":7,"path":["e1","e2","e3","e4"],"experience_kind":"improve","span":["e1","e2","e3"],"operator":"draft","node_step":12,"source_sample_id":"s12","source_journal":"/data/run/journal.jsonl","hint_id":"h7-123","sample_id":"row-42","hint_model":"qwen3.8-27b","prompt":[{"role":"user","content":"原始任务输入"}],"hindsight_context":"构建数据集前先检查 tokenizer 是否支持所需偏移。"}
+{"draw_index":7,"path":["e1","e2","e3","e4"],"experience_kind":"cross","span":["e1","e2","e3"],"operator":"draft","node_step":12,"source_sample_id":"s12","source_journal":"/data/run/journal.jsonl","hint_id":"h7-123","sample_id":"row-42","hint_model":"qwen3.8-27b","prompt":[{"role":"user","content":"原始任务输入"}],"hindsight_context":"构建数据集前先检查 tokenizer 是否支持所需偏移。"}
 ```
 
-`path` 是抽中的整条路径；`span` 对 `improve` 是 episode ID 序列，对 `debug` 是整个 episode 的有序 step 编号。`source_sample_id` 指回用于训练的原 prompt，`hint_id` 和 `sample_id` 区分生成记录和训练行。`pairs.sampling.json` 的 `paths[].draws` 统计抽中次数（包括最后一批已抽中但未收录的路径），`paths[].rows` 统计实际写入的行，`distinct_hints` 统计不同 ID，不衡量文本或语义多样性。
+`path` 是抽中的整条路径，`span` 是实际使用的 episode ID 序列。`single` 表示一个 episode，`cross` 表示跨 episode。`source_sample_id` 指回起始调用。`pairs.sampling.json` 中 `endpoint_quotas` 和 `endpoint_rows` 分别记录配额与实际条数（未出现即零）；`start_rows` 按实际起点统计，`root_rows` 按路径首个 episode 统计。`distinct_spans` 统计不同区间，`distinct_hints` 只统计生成记录 ID。`paths` 记录每条路径有效抽取次数和贡献行数。
 
 ### 过滤 `pairs.jsonl`，得到 `train.jsonl`
 
@@ -82,7 +66,11 @@ python -m my_recipes.mle_opsd.filter_dataset \
 
 完整命令、训练超参和每轮归档约定见[Path 流程简版](../../../skills/cc_s1155173938/path_grpo_opsd.md)。已有 GRPO adapter 时，`START_STAGE=hindsight` 跳过 GRPO，从头生成本次经验；用新目录做独立对照时，将原先的 `dataset/`、`parquet/` 和 `basic/` 作为起点，不复制旧经验产物。
 
-## 4. Chaii 1209：半量样本统计
+## 4. 历史对照：1214 倒序扫描前的离线抽样核对
+
+使用 `logs/mle_policy/bf16_pipeline/1214/dataset`，β=4、λ=0.25、seed=0、目标 320 行。255 个终点中 125 个合格，单个终点最多 4 行。计划包含 183 条单段和 137 条跨段，共 226 个不同区间。首个 episode 为 `216457d06c4a515ff3e8b9ee2d3c3d67` 的路径合计 16 行，最大路径家族 19 行。这里只统计生成前的计划，未执行模型提炼和长度过滤。
+
+## 5. 历史对照：Chaii 1209 旧版半量样本统计
 
 这次以 β=2、seed=0 从 113 条正权重路径中有放回抽样，不设单路径抽样上限。共抽 64 次，涉及 36 条不同路径；提炼调用完成 685 次，按生成预算导出 425 行。长度过滤后全部保留，包括 312 行 `improve` 和 113 行 `debug`。最终训练集来自其中 44 次抽样、29 条路径。原始统计见 `logs/mle_policy/bf16_pipeline/1209/path_opsd_data/pairs.sampling.json` 和 `train.report.json`。
 

@@ -3,7 +3,7 @@
 import argparse
 from collections import defaultdict
 from heapq import heappush, heapreplace
-from math import exp, isfinite, sqrt
+from math import exp, fsum, isfinite, sqrt
 from pathlib import Path
 from statistics import fmean, pstdev, variance
 
@@ -52,7 +52,10 @@ def assign_credit(paths, beta, *, decay=DEFAULT_DECAY, clip_top=DEFAULT_CLIP_TOP
             mass[episode_id] += weight
             parent = episode_id
     values = {key: totals[key] / mass[key] if mass[key] else 1.0 for key in parents}
-    advantages = {episode_id: value - (1.0 if parents[episode_id] is None else values[parents[episode_id]])
+    roots = [key for key, parent in parents.items() if parent is None]
+    root_mass = fsum(mass[key] for key in roots)
+    baseline = fsum(totals[key] for key in roots) / root_mass if root_mass else 1.0
+    advantages = {episode_id: value - (baseline if parents[episode_id] is None else values[parents[episode_id]])
                   for episode_id, value in values.items()}
     return rewards, values, advantages
 

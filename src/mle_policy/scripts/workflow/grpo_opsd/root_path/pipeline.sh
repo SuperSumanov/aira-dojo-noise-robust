@@ -45,9 +45,9 @@ import sys
 
 with open(sys.argv[1]) as groups:
     task, = {json.loads(line)['task'] for line in groups}
-print({'chaii-hindi-and-tamil-question-answering': 2,
-       'tgs-salt-identification-challenge': 2,
-       'dog-breed-identification': 4}[task])
+print({'chaii-hindi-and-tamil-question-answering': 1,
+       'tgs-salt-identification-challenge': 1,
+       'dog-breed-identification': 2}[task])
 PYTHON
         )
     fi
@@ -70,4 +70,4 @@ PYTHON
     generate_hindsight mle_policy.src.data.path_opsd.build_dataset --path-dataset "$data" --beta "$beta" --target-rows "$opsd_target" "${sampling[@]}"
 fi
 
-SINGULARITYENV_LR=1.4e-5 SINGULARITYENV_TEACHER_MIX_COEF=0.05 train_opsd_and_package "$opsd_launcher" 64
+SINGULARITYENV_LR=1.4e-5 SINGULARITYENV_TEACHER_MIX_COEF=0.025 train_opsd_and_package "$opsd_launcher" 64

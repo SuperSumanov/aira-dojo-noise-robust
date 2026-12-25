@@ -5,9 +5,9 @@ description: 用搜索路径构建离线 GRPO 样本和 OPSD 经验，启动、�
 
 # Path 版 GRPO → hindsight → OPSD
 
-这是 [自动训练全流程](automated_grpo_opsd_pipeline.md) 的简版。环境准备、资源检查、监控和归档沿用详版；使用下面的入口替换详版的数据构建和启动步骤。两阶段训练分别使用 **离线 GRPO，KL 正则系数 0.01** 和 **基础 OPSD，`teacher_mix_coef=0.05`**。后者表示带经验学生的对数概率占 5%，带经验底模占 95%。
+这是 [自动训练全流程](automated_grpo_opsd_pipeline.md) 的简版。环境准备、资源检查、监控和归档沿用详版；使用下面的入口替换详版的数据构建和启动步骤。两阶段训练分别使用 **离线 GRPO，KL 正则系数 0.01** 和 **基础 OPSD，`teacher_mix_coef=0.025`**。后者表示带经验学生的对数概率占 2.5%，带经验底模占 97.5%。
 
-Path 的 GRPO 和 OPSD 都用 batch 64、学习率 `1.4e-5`。OPSD 沿用 Chaii v7 和 TGS v1 的混合系数 `0.05`。完整流程和续跑都在 `root_path/pipeline.sh` 中覆盖基础脚本的默认值（batch 128，学习率 `2e-5`，混合系数 `0.01`）。
+Path 的 GRPO 和 OPSD 都用 batch 64、学习率 `1.4e-5`。OPSD 用混合系数 `0.025`。完整流程和续跑都在 `root_path/pipeline.sh` 中覆盖基础脚本的默认值（batch 128，学习率 `2e-5`，混合系数 `0.01`）。
 
 ## 两份数据怎么变了
 
@@ -16,7 +16,7 @@ Path 的 GRPO 和 OPSD 都用 batch 64、学习率 `1.4e-5`。OPSD 沿用 Chaii 
 
 ## 启动
 
-`root_path/pipeline.sh` 直接调用 `mle_policy.src.data.path.to_training` 和 `mle_policy.src.data.path_opsd.build_dataset`，两者共用按距离衰减的虚拟根价值。默认 Chaii、TGS 用 β=2，Dog 用 β=4。GRPO 转 Parquet 后仅在不足 128 行时由 `expand-train` 重复抽样补到 128 行。OPSD 预算按补齐后的行数计算。路径内从末尾向根选择起点，优先保留较晚的决策。生成后检查 `path_opsd_data/pairs.sampling.json` 的 `endpoint_quotas` 和 `endpoint_rows`；统计根节点起点占比时，在 `pairs.jsonl` 中比较 `span[0] == path[0]`。
+`root_path/pipeline.sh` 直接调用 `mle_policy.src.data.path.to_training` 和 `mle_policy.src.data.path_opsd.build_dataset`，两者共用按距离衰减的虚拟根价值。默认 Chaii、TGS 用 β=1，Dog 用 β=2。GRPO 转 Parquet 后仅在不足 128 行时由 `expand-train` 重复抽样补到 128 行。OPSD 预算按补齐后的行数计算。路径内从末尾向根选择起点，优先保留较晚的决策。生成后检查 `path_opsd_data/pairs.sampling.json` 的 `endpoint_quotas` 和 `endpoint_rows`；统计根节点起点占比时，在 `pairs.jsonl` 中比较 `span[0] == path[0]`。
 
 在已分配两张空闲 H200 的计算节点、仓库根目录执行。入口负责启动本机数据环境和训练容器。首轮第二个参数传空字符串，后续轮次传上一轮完整的 `opsd/lora_adapter`。
 

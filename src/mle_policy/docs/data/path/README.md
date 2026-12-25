@@ -91,11 +91,11 @@ PYTHONPATH=src/mle_policy python -m src.data.path.build_groups \
 
 ### 2. 导出训练样本
 
-**输入：** 根组目录下的 `groups.jsonl`、`samples.jsonl` 和 `manifest.json`，以及 β。按 [各任务的 β 调参建议](../../analysis/adv/BETA_CHOICE.md) 选值，并用 `--beta` 显式传入。脚本未传 `--beta` 时仍默认用 1；下面用 Dog 的建议值 4 演示。
+**输入：** 根组目录下的 `groups.jsonl`、`samples.jsonl` 和 `manifest.json`，以及 β。按 [各任务的 β 调参建议](../../analysis/adv/BETA_CHOICE.md) 选值，并用 `--beta` 显式传入。脚本未传 `--beta` 时仍默认用 1；下面用 Dog 的建议值 2 演示。
 
 ```bash
 PYTHONPATH=src/mle_policy python -m src.data.path.to_training \
-  data/mle_policy/dataset/path/1115 --beta 4
+  data/mle_policy/dataset/path/1115 --beta 2
 ```
 
 **逻辑：**

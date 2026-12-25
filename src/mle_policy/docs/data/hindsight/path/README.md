@@ -32,7 +32,7 @@
 ```bash
 PYTHONPATH=src python -m mle_policy.src.data.path_opsd.build_dataset \
   --path-dataset "$LOG/dataset" --output "$LOG/path_opsd_data/pairs.jsonl" \
-  --target-rows 425 --beta 2 --seed 0 --concurrency 32 \
+  --target-rows 425 --beta 1 --seed 0 --concurrency 32 \
   --base-url http://127.0.0.1:8000/v1 --model-id qwen3.8-27b
 ```
 

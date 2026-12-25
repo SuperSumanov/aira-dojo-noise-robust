@@ -88,7 +88,7 @@ baseline，期望梯度与归一化后的 logits 插值教师相同；有限采�
 TRAIN_FILE=/absolute/path/pairs.jsonl \
 CKPTS_DIR=/absolute/path/checkpoints \
 MODEL_PATH=/absolute/path/to/local/Qwen3.8-27B/snapshot \
-TEACHER_MIX_COEF=0.05 \
+TEACHER_MIX_COEF=0.025 \
 bash my_scripts/train/mle_opsd/pro6000/run_qwen3_8_27b_opsd_fsdp_lora.sh
 ```
 

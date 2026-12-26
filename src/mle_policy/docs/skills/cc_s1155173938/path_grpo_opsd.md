@@ -16,6 +16,13 @@ Path 的 GRPO 和 OPSD 都用 batch 64、学习率 `1.4e-5`。OPSD 用混合系�
 
 ## 启动
 
+双 PRO 6000 节点在仓库根目录直接运行，输入、输出和日志使用 `/research/d2/gds/zzchen2` 下的绝对路径。首次从底模训练时把第二个参数写成 `""`。续跑时保留 `MLE_MACHINE=pro6000`。默认 `h200` 沿用 Slurm 环境。
+
+```bash
+MLE_MACHINE=pro6000 bash src/mle_policy/scripts/workflow/grpo_opsd/root_path/pipeline.sh \
+    "$input" "$adapter" "$output" "$log" "$scratch"
+```
+
 `root_path/pipeline.sh` 直接调用 `mle_policy.src.data.path.to_training` 和 `mle_policy.src.data.path_opsd.build_dataset`，两者共用按距离衰减的虚拟根价值。默认 Chaii、TGS 用 β=1，Dog 用 β=2。GRPO 转 Parquet 后仅在不足 128 行时由 `expand-train` 重复抽样补到 128 行。OPSD 预算按补齐后的行数计算。路径内从末尾向根选择起点，优先保留较晚的决策。生成后检查 `path_opsd_data/pairs.sampling.json` 的 `endpoint_quotas` 和 `endpoint_rows`；统计根节点起点占比时，在 `pairs.jsonl` 中比较 `span[0] == path[0]`。
 
 在已分配两张空闲 H200 的计算节点、仓库根目录执行。入口负责启动本机数据环境和训练容器。首轮第二个参数传空字符串，后续轮次传上一轮完整的 `opsd/lora_adapter`。

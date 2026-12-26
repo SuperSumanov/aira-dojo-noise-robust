@@ -12,16 +12,16 @@ if [[ -n ${PATH_LAMBDA:-} ]]; then credit+=(--lambda "$PATH_LAMBDA"); fi
 if [[ -n ${PATH_CLIP_TOP:-} ]]; then credit+=(--clip-top "$PATH_CLIP_TOP"); fi
 if [[ -n ${PATH_CLIP_BOTTOM:-} ]]; then credit+=(--clip-bottom "$PATH_CLIP_BOTTOM"); fi
 training_scripts=my_scripts/train
-opsd_launcher="$training_scripts/mle_opsd/2xh200/run_qwen3_8_27b_opsd_fsdp_lora.sh"
 
 pairs="$log/path_opsd_data/pairs.jsonl"
 preflight
+opsd_launcher="$training_scripts/mle_opsd/$launcher_dir/run_qwen3_8_27b_opsd_fsdp_lora.sh"
 case "$start" in
     prepare_data)
         mark prepare_data
         if [[ -n $adapter ]]; then check adapter "$adapter"; fi
         (
-            source "$base/miniconda3/bin/activate" aira-dojo
+            source "$conda_root/bin/activate" aira-dojo
             export PYTHONPATH="$repo/src"
             python -m mle_policy.src.data.path.build_groups "$data" "$input"
         ) > "$log/data.log" 2>&1
@@ -39,7 +39,7 @@ esac
 if [[ $start != opsd ]]; then
     beta=${PATH_BETA:-}
     if [[ -z $beta ]]; then
-        beta=$("$base/miniconda3/envs/aira-dojo/bin/python" - "$data/groups.jsonl" <<'PYTHON'
+        beta=$("$conda_root/envs/aira-dojo/bin/python" - "$data/groups.jsonl" <<'PYTHON'
 import json
 import sys
 
@@ -55,12 +55,12 @@ PYTHON
 
     if [[ $start == prepare_data ]]; then
         (
-            source "$base/miniconda3/bin/activate" aira-dojo
+            source "$conda_root/bin/activate" aira-dojo
             export PYTHONPATH="$repo/src"
             python -m mle_policy.src.data.path.to_training "$data" --beta "$beta" "${credit[@]}"
             python -m mle_policy.src.others.adv_analysis.root_paths "$data" > "$data/sweep.json"
         ) >> "$log/data.log" 2>&1
-        SINGULARITYENV_LR=1.4e-5 train_grpo "$data/training.jsonl" "$training_scripts/mle_policy/2xh200/run_qwen3_8_27b_grpo_thinking_fsdp_lora.sh" 64 --train-only
+        SINGULARITYENV_LR=1.4e-5 train_grpo "$data/training.jsonl" "$training_scripts/mle_policy/$launcher_dir/run_qwen3_8_27b_grpo_thinking_fsdp_lora.sh" 64 --train-only
     fi
 
     grpo_rows=$(check parquet "$log/parquet" --train-only | cut -d ' ' -f 1)

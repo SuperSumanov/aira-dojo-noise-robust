@@ -78,7 +78,7 @@ L_pg = -有效回答 token 上 mean(A_t * log p_theta(token_t | x, y_<t))
 
 原始输入、带经验输入长度不同，打包组合也可能不同，概率差里混入了邻居样本的影响。定位时，真实线性注意力层复现了跨样本影响；同一批回答的生成引擎/训练引擎 log probability RMS 差异，从打包时约 0.263 降至单样本前向约 0.029。发生污染的早期模型效果应单独归档。
 
-需要分开理解两个开关：`use_dynamic_bsz` 决定如何按 token 预算组织 microbatch；`use_remove_padding` 决定模型是否接收拼接后的有效 token 流。当前可靠配置是 actor 更新、actor 打分、reference 打分全部关闭 dynamic batch，同时 `use_remove_padding=False`。后来的 microbatch=2 使用独立 batch 维度和 padding，可以处理两条样本；早期的 microbatch=1 是定位与绕开状态污染的手段。
+actor 更新、actor 打分和 reference 打分同时开启 `use_dynamic_bsz` 和 `use_remove_padding`。FSDP 从 nested tensor 的 `offsets()` 读取样本边界，将 `cu_seq_lens_q/k` 和最长序列长度传给普通注意力，线性注意力用 `cu_seq_lens_q` 重置递推状态，因果卷积用每个 token 的样本编号 `seq_idx` 隔离邻居。当前使用序列并行度 1。
 
 以后恢复打包时，应验证“同一样本单独运行、换邻居、换排列后概率保持一致”，并检查普通注意力、线性注意力、卷积状态的边界。只有位置编号正确还不够。
 

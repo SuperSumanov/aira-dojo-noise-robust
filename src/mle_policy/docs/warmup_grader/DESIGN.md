@@ -4,7 +4,7 @@
 
 Warmup 从现有 `prepared/public` 中保留一小部分训练样本，把去掉标签后的输入追加到测试输入。Agent 照常训练并生成一份完整的 `submission.csv`。可信 task 按 ID 拆分提交，对原测试与 warmup 分别调用同一个上游 grader；analysis 接收 warmup 汇总分，用来检查预处理、推理、指标和提交链路。方案排序继续使用脚本自己的 CV（cross validation，交叉验证或留出验证）得分。
 
-第一批已接入四个任务：
+已接入五个任务：
 
 |任务|原训练|原测试输入|warmup|转换实现|
 |---|---:|---:|---:|---|
@@ -12,8 +12,9 @@ Warmup 从现有 `prepared/public` 中保留一小部分训练样本，把去掉
 |TGS salt|3,000|1,000|200|`warmup/converters/salt.py`|
 |dog breed|9,199|1,023|205|`warmup/converters/dogs.py`|
 |TensorFlow QA|276,635|30,738|500|`warmup/converters/tensorflow.py`|
+|AI4Code|119,256|20,000|500|`warmup/converters/ai4code.py`|
 
-代码路径相对于 `src/dojo/tasks/mlebench/`。逐任务的数据排列、评测细节、转换步骤、风险与验证记录放在 `datasets/`。其中 `AI4Code.md` 和 `denoising-dirty-documents.md` 保留了后续任务的参考分析，尚未接入转换器。实验命令见 `RUNNING.md`。
+代码路径相对于 `src/dojo/tasks/mlebench/`。逐任务的数据排列、评测细节、转换步骤、风险与验证记录放在 `datasets/`。其中 `denoising-dirty-documents.md` 尚未接入转换器。实验命令见 `RUNNING.md`。
 
 ## 2. 准备独立数据版本
 

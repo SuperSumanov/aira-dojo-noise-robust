@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from dojo.tasks.mlebench.warmup.converters import CONVERTERS
@@ -13,8 +14,7 @@ from dojo.tasks.mlebench.warmup.datasets import check_ids, read_table
 
 def inventory(directory: Path) -> dict:
     """Hash file contents and reject links to files outside the published dataset."""
-    result = {}
-    for path in sorted(directory.rglob("*")):
+    def fingerprint(path):
         if path.is_symlink():
             raise ValueError(f"Prepared source contains a symlink: {path}")
         if path.is_file():
@@ -22,11 +22,12 @@ def inventory(directory: Path) -> dict:
             with path.open("rb") as stream:
                 for block in iter(lambda: stream.read(8 * 1024 * 1024), b""):
                     digest.update(block)
-            result[str(path.relative_to(directory))] = {
+            return str(path.relative_to(directory)), {
                 "bytes": path.stat().st_size,
                 "sha256": digest.hexdigest(),
             }
-    return result
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        return dict(item for item in pool.map(fingerprint, sorted(directory.rglob("*"))) if item is not None)
 
 
 def submission_ids(competition_id, sample):

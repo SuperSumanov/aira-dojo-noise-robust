@@ -15,7 +15,7 @@ wait_for_gpus() {
         printf '%s GPU preflight attempt=%s exit=%s (name, UUID, MiB, driver)\n%s\n' \
             "$(date -Is)" "$attempt" "$rc" "$gpu_info"
         if (( rc == 0 )); then
-            mapfile -t gpu_ids < <(awk -F ', ' '$1 ~ /H200/ && $2 != "" && $3 ~ /^[0-9]+$/ && $3 < 100 && $4 ~ /^[0-9]+[.]/ {print $2}' <<< "$gpu_info")
+            mapfile -t gpu_ids < <(awk -F ', ' -v gpu="$gpu_name" '$1 ~ gpu && $2 != "" && $3 ~ /^[0-9]+$/ && $3 < 100 && $4 ~ /^[0-9]+[.]/ {print $2}' <<< "$gpu_info")
             if (( ${#gpu_ids[@]} == nproc && $(wc -l <<< "$gpu_info") == nproc )); then
                 driver=$(awk -F ', ' 'NR == 1 {print $4}' <<< "$gpu_info")
                 return 0
@@ -25,14 +25,31 @@ wait_for_gpus() {
         (( remaining > 0 )) || break
         sleep "$((remaining < 15 ? remaining : 15))"
     done
-    echo "GPU preflight timed out after 1800s: expected $nproc H200 GPUs below 100 MiB each" >&2
+    echo "GPU preflight timed out after 1800s: expected $nproc $gpu_name GPUs below 100 MiB each" >&2
     return 2
 }
 
 preflight() {
     stage=preflight
     servers=()
-    base=/auxstore/cse/d10/data/s1155173938
+    case ${MLE_MACHINE:-h200} in
+        h200)
+            [[ -n ${SLURM_JOB_ID:-} ]] || { echo 'Run on the allocated GPU node'; exit 2; }
+            base=/auxstore/cse/d10/data/s1155173938
+            conda_root=$base/miniconda3
+            userbase=$repo/src/verl/verl_env/packages
+            gpu_name=H200
+            launcher_dir=2xh200
+            ;;
+        pro6000)
+            base=/research/d2/gds/zzchen2
+            conda_root=$base/anaconda
+            userbase=$repo/src/verl/verl_env
+            gpu_name='RTX PRO 6000'
+            launcher_dir=pro6000
+            ;;
+        *) echo "Unknown MLE_MACHINE: $MLE_MACHINE" >&2; exit 2 ;;
+    esac
     model=${MODEL_PATH:-}
     if [[ -z $model ]]; then
         model_cache="$base/transformerscache/hub/models--Qwen--Qwen3.8-27B"
@@ -59,7 +76,6 @@ preflight() {
             ;;
         *) echo "Unknown START_STAGE: $start" >&2; exit 2 ;;
     esac
-    [[ -n ${SLURM_JOB_ID:-} ]] || { echo 'Run on the allocated GPU node'; exit 2; }
     wait_for_gpus
     export SINGULARITYENV_CUDA_VISIBLE_DEVICES="$(IFS=,; echo "${gpu_ids[*]}")"
     compat=()
@@ -85,10 +101,10 @@ stop_server() {
 
 container() {
     singularity exec --nv --cleanenv "${compat[@]}" \
-        --env PYTHONUSERBASE="$repo/src/verl/verl_env/packages" \
+        --env PYTHONUSERBASE="$userbase" \
         --env HF_HOME="$base/transformerscache",HF_DATASETS_CACHE="$base/transformerscache",TORCH_HOME="$base/torchhome" \
         --env TRITON_HOME="$base/triton_home",VLLM_CACHE_ROOT="$base/vllm_cache" \
-        --env NPROC_PER_NODE="$nproc",POLICY_OFFLOAD="$offload" \
+        --env NPROC_PER_NODE="$nproc",POLICY_OFFLOAD="$offload",RAY_TMPDIR="$container_work" \
         --env CUDA_DEVICE_ORDER=PCI_BUS_ID,WANDB_MODE=offline,VLLM_WORKER_MULTIPROC_METHOD=spawn,HF_HUB_OFFLINE=1 \
         -B "$repo/src/verl:/workspace/verl" -B "$base:$base" -B "$scratch:/tmp" \
         "$base/singularity_images/verl_vllm.sif" "$@"
@@ -104,7 +120,7 @@ export_adapter() {
     [[ "$step" == "$expected" ]]
     actor="$container_work/$checkpoint/global_step_$step/actor"
     target="$container_work/export_$name"
-    container bash -lc 'cd /workspace/verl; python -c '\''import runpy,torch; torch.cuda.init(); import peft; runpy.run_module("verl.model_merger",run_name="__main__")'\'' merge --backend fsdp --local_dir "$1" --target_dir "$2"' _ "$actor" "$target"
+    container bash -c 'cd /workspace/verl; python -c '\''import runpy,torch; torch.cuda.init(); import peft; runpy.run_module("verl.model_merger",run_name="__main__")'\'' merge --backend fsdp --local_dir "$1" --target_dir "$2"' _ "$actor" "$target"
     check adapter "$target/lora_adapter"
     mkdir -p "$output"
     mkdir "$output/$name"
@@ -114,7 +130,7 @@ export_adapter() {
 train_grpo() {
     local grpo_jsonl=$1 launcher=$2 batch=$3 counts train val max_prompt max_response grpo_steps
     shift 3
-    container bash -lc 'cd /workspace/verl; python my_recipes/mle_policy/src/dataset/build_grpo_parquet.py --input "$1" --output-dir "$2" --model-path "$3" --max-length 65536 --enable-thinking true --reasoning-effort medium' _ "$grpo_jsonl" "$log/parquet" "$model" > "$log/parquet.log" 2>&1
+    container bash -c 'cd /workspace/verl; python my_recipes/mle_policy/src/dataset/build_grpo_parquet.py --input "$1" --output-dir "$2" --model-path "$3" --max-length 65536 --enable-thinking true --reasoning-effort medium' _ "$grpo_jsonl" "$log/parquet" "$model" > "$log/parquet.log" 2>&1
     check expand-train "$log/parquet" >> "$log/parquet.log"
     counts=$(check parquet "$log/parquet" "$@")
     read -r train val max_prompt max_response <<< "$counts"
@@ -123,7 +139,7 @@ train_grpo() {
     grpo_steps=$((train / batch))
 
     mark grpo "train=$train val=$val batch=$batch steps=$grpo_steps max_prompt=$max_prompt max_response=$max_response"
-    container bash -lc '
+    container bash -c '
         ulimit -n 65536
         cd /workspace/verl
         export MODEL_PATH="$1" LORA_ADAPTER_PATH="$2" VERL_DATA_DIR="$3/parquet"
@@ -143,7 +159,7 @@ train_grpo() {
 
 generate_hints() (
     set -eo pipefail
-    source "$base/miniconda3/bin/activate" aira-dojo || exit
+    source "$conda_root/bin/activate" aira-dojo || exit
     export PYTHONPATH="$repo/src:$repo/src/verl" NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
     export PRIMARY_KEY_QWEN3_8_27B="$key"
     python -m "$@" --output "$pairs" \
@@ -153,7 +169,7 @@ generate_hints() (
 start_hindsight_backend() {
     local devices=$1 tp=$2 backend_port=$3 sequences=$4 backend_log=$5
     SINGULARITYENV_CUDA_VISIBLE_DEVICES="$devices" setsid singularity exec --nv --cleanenv "${compat[@]}" \
-        --env PYTHONUSERBASE="$repo/src/verl/verl_env/packages",HF_HOME="$base/transformerscache" \
+        --env PYTHONUSERBASE="$userbase",HF_HOME="$base/transformerscache" \
         --env VLLM_WORKER_MULTIPROC_METHOD=spawn,HF_HUB_OFFLINE=1,PYTHONPATH="$workflow" \
         --env NCCL_P2P_DISABLE="${NCCL_P2P_DISABLE:-1}" \
         -B "$base:$base" "$base/singularity_images/verl_vllm.sif" \
@@ -199,7 +215,7 @@ generate_hindsight() {
         backends=(http://127.0.0.1:8000 http://127.0.0.1:8001)
         wait_hindsight_service "${backends[0]}/v1/models" "${servers[0]}"
         wait_hindsight_service "${backends[1]}/v1/models" "${servers[1]}"
-        PYTHONPATH="$repo/src" setsid "$base/miniconda3/envs/aira-dojo/bin/python" -u \
+        PYTHONPATH="$repo/src" setsid "$conda_root/envs/aira-dojo/bin/python" -u \
             -m mle_policy.src.data.hindsight.router --backends "${backends[@]}" \
             --host 127.0.0.1 --port "$port" > "$log/hindsight_router.log" 2>&1 &
         servers+=("$!")
@@ -215,7 +231,7 @@ generate_hindsight() {
 
 filter_hindsight() {
     local train_file="$(dirname "$pairs")/train.jsonl"
-    container bash -lc 'cd /workspace/verl; export PYTHONPATH="$4"; python -m my_recipes.mle_opsd.filter_dataset --input "$1" --output "$2" --model-path "$3" --max-prompt-length 24566 --teacher-max-prompt-length 24566 --max-response-length 32768 --max-length 57334 --enable-thinking true --reasoning-effort medium' _ "$pairs" "$train_file" "$model" "$repo/src" > "$log/filter.log" 2>&1
+    container bash -c 'cd /workspace/verl; export PYTHONPATH="$4"; python -m my_recipes.mle_opsd.filter_dataset --input "$1" --output "$2" --model-path "$3" --max-prompt-length 32768 --teacher-max-prompt-length 32768 --max-response-length 32768 --max-length 65536 --enable-thinking true --reasoning-effort medium' _ "$pairs" "$train_file" "$model" "$repo/src" > "$log/filter.log" 2>&1
 }
 
 train_opsd_and_package() {
@@ -231,14 +247,14 @@ train_opsd_and_package() {
     opsd_steps=$((rows / batch))
 
     mark opsd "train=$rows batch=$batch steps=$opsd_steps"
-    container bash -lc '
+    container bash -c '
         ulimit -n 65536
         cd /workspace/verl
         export MODEL_PATH="$1" LORA_ADAPTER_PATH="$2" TRAIN_FILE="$3"
         export LOG_FILE="$4/opsd.log" CKPTS_DIR="$5/opsd" EXPERIMENT_NAME="OPSD-${5##*/}"
         export PYTHONPATH="$7:$8" RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO=0 VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=1800
         export TRAIN_BATCH_SIZE="$6" MICRO_BATCH_SIZE_PER_GPU=2 TOTAL_EPOCHS=1 SAVE_FREQ=5
-        export MAX_PROMPT_LENGTH=24566 TEACHER_MAX_PROMPT_LENGTH=24566 MAX_RESPONSE_LENGTH=32768 MAX_TEACHER_LENGTH=57334
+        export MAX_PROMPT_LENGTH=32768 TEACHER_MAX_PROMPT_LENGTH=32768 MAX_RESPONSE_LENGTH=32768 MAX_TEACHER_LENGTH=65536
         bash "$9" \
             actor_rollout_ref.model.enable_activation_offload=False trainer.resume_mode=disable \
             actor_rollout_ref.actor.fsdp_config.offload_policy="$POLICY_OFFLOAD" \

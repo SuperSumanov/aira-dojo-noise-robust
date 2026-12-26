@@ -1,6 +1,6 @@
 # AI4Code：notebook、cell 顺序与跨样本累计 Kendall tau
 
-状态：数据与评测逻辑参考，尚未接入转换代码。下述转换步骤用于后续实现和人工审查。
+转换入口：`src/dojo/tasks/mlebench/warmup/converters/ai4code.py`。生成时按排序后的 ancestor ID 列表做固定种子打乱，依次纳入能完整放下的组。`private/manifest.json` 的 `warmup_stats` 记录样本规模和 Kendall tau 分母。
 
 ## 原始准备与当前文件排列
 

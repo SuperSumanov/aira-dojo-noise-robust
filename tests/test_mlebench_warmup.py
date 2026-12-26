@@ -58,6 +58,18 @@ def make_prepared(root, competition_id):
         sample.to_csv(public / "sample_submission.csv", index=False)
         sample["PredictionString"] = "answer context"
         sample.to_csv(private / "test.csv", index=False)
+    elif competition_id == "AI4Code":
+        notebook = {"cell_type": {"b": "code", "a": "markdown"}, "source": {"b": "pass", "a": "text"}}
+        for split, identifiers in [("train", train_ids), ("test", test_ids)]:
+            (public / split).mkdir()
+            for identifier in identifiers:
+                (public / split / f"{identifier}.json").write_text(json.dumps(notebook))
+        pd.DataFrame({"id": train_ids, "ancestor_id": [str(index // 2) for index in range(12)], "parent_id": ""}).to_csv(
+            public / "train_ancestors.csv", index=False
+        )
+        pd.DataFrame({"id": train_ids, "cell_order": "a b"}).to_csv(public / "train_orders.csv", index=False)
+        pd.DataFrame({"id": test_ids, "cell_order": "a b"}).to_csv(private / "test_orders.csv", index=False)
+        pd.DataFrame({"id": test_ids, "cell_order": "b a"}).to_csv(public / "sample_submission.csv", index=False)
     elif competition_id in {SALT, DOGS}:
         suffix = ".png" if competition_id == SALT else ".jpg"
         for directory, identifiers in [
@@ -159,11 +171,30 @@ def test_conversion_and_original_score_preserved(converted, tmp_path):
         assert all("annotations" not in row for row in public_records)
         assert len(public_records) == 12
         assert len(read_table(sample)) == 24
+    elif competition.id == "AI4Code":
+        remaining = read_table(directory / "public/train_ancestors.csv")
+        assert remaining.groupby("ancestor_id").size().tolist() == [2] * 5
+        assert set(remaining.id) == set(read_table(directory / "public/train_orders.csv").id)
+        assert feedback["score"] == -1.0
+        for identifier in manifest["warmup_ids"]:
+            assert not (directory / "public/train" / f"{identifier}.json").exists()
+            assert (directory / "public/test" / f"{identifier}.json").read_bytes() == (
+                Path(manifest["source_public"]) / "train" / f"{identifier}.json"
+            ).read_bytes()
     elif competition.id == SALT:
         for identifier in manifest["warmup_ids"]:
             assert not (directory / "public/train/masks" / f"{identifier}.png").exists()
         depths = read_table(directory / "public/depths.csv")
         assert not set(depths["id"]) & set(manifest["warmup_ids"])
+
+
+def test_ai4code_rejects_duplicate_cells_in_source(tmp_path):
+    public = make_prepared(tmp_path, "AI4Code")
+    orders = read_table(public / "train_orders.csv")
+    orders.loc[0, "cell_order"] = "b b"
+    orders.to_csv(public / "train_orders.csv", index=False)
+    with pytest.raises(ValueError, match="Invalid cell permutation"):
+        prepare_warmup(tmp_path, tmp_path / "version", "AI4Code")
 
 
 @pytest.mark.parametrize("defect", ["missing", "extra", "duplicate", "empty"])
@@ -202,6 +233,8 @@ def test_malformed_predictions_write_invalid_reports(converted, tmp_path):
         submission["rle_mask"] = "not integers"
     elif competition.id == DOGS:
         submission[submission.columns[1]] = "invalid probability"
+    elif competition.id == "AI4Code":
+        submission["cell_order"] = "a"
     else:
         submission["PredictionString"] = "bad:span"
     path = tmp_path / "bad.csv"

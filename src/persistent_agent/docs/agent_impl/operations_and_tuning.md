@@ -77,6 +77,7 @@ JOB_ID=43593
 EXP="chaii_p8_$(date +%m%d_%H%M)"
 NUM_RUNS=4   # 4 或 8，不超过该 allocation 的 GPU 总数
 
+trap 'kill 0' INT TERM
 for i in $(seq 0 $((NUM_RUNS - 1))); do
   srun --jobid="${JOB_ID}" --ntasks=1 --cpus-per-task=4 --gres=gpu:1 bash -c "
     export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 TOKENIZERS_PARALLELISM=false
@@ -119,6 +120,7 @@ PYTHONPATH=src /research/d2/gds/zzchen2/anaconda/envs/aira-dojo/bin/python -m pe
 
 ```bash
 EXP="chaii_local_$(date +%m%d_%H%M)"
+trap 'kill 0' INT TERM
 for gpu in 0 1 2 3; do
   CUDA_VISIBLE_DEVICES=${gpu} OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 TOKENIZERS_PARALLELISM=false \
   PYTHONPATH=src /research/d2/gds/zzchen2/anaconda/envs/aira-dojo/bin/python -m persistent_agent.src.run_session \
@@ -130,6 +132,7 @@ for gpu in 0 1 2 3; do
     > /dev/null 2>&1 &
   sleep 30
 done
+wait
 ```
 
 ### 3.4 多路并行注意事项

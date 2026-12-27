@@ -5,8 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import signal
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
 from .config import SessionConfig
 from .evaluation import GraderProtocol, HostGrader
@@ -198,6 +199,12 @@ def main() -> None:
         force=True,
     )
     log.info("Logging to %s", log_file.resolve())
+
+    def _handle_sigterm(signum: int, frame: Any) -> None:
+        log.warning("Received signal %d; unwinding executor and exiting cleanly.", signum)
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, _handle_sigterm)
     cfg.save(output_dir / "config.json")
     working_dir = output_dir / "work"
 

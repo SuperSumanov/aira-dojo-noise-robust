@@ -441,6 +441,7 @@ PYTHONPATH=src /home/zjchen/miniconda3/envs/aira-dojo/bin/python \
 proj55 有 4 张 2080 Ti，可按 GPU 分配并错峰启动：
 
 ```bash
+trap 'kill 0' INT TERM
 for GPU in 0 1 2 3; do
   CUDA_VISIBLE_DEVICES=$GPU OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 \
     OPENBLAS_NUM_THREADS=4 TOKENIZERS_PARALLELISM=false \

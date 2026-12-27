@@ -277,11 +277,14 @@ def run_readonly_analysis(
         recorded_calls.append(
             {
                 "turn": turn,
+                "messages": list(messages),
+                "assistant_message": resp.assistant_message,
+                "reasoning_content": resp.reasoning_content,
                 "prompt_tokens": resp.prompt_tokens,
                 "completion_tokens": resp.completion_tokens,
-                "duration_s": resp.duration_s,
                 "finish_reason": resp.finish_reason,
-                "assistant_message": resp.assistant_message,
+                "duration_s": resp.duration_s,
+                "raw_extra": resp.raw_extra,
             }
         )
         messages.append(resp.assistant_message)

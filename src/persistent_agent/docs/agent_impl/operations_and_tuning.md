@@ -46,7 +46,7 @@ PYTHONPATH=src /research/d2/gds/zzchen2/anaconda/envs/aira-dojo/bin/python -m pe
 
 | 参数（`prod.json` / CLI） | 生产默认值 | 含义与按需覆盖建议 |
 | --- | --- | --- |
-| `max_episodes` / `--max-episodes` | `20` | 单个 session 累计最多完成的提交周期数（1 episode = 编辑窗 → 宿主训练 + Warmup 评测 + 只读 Analysis）。与 `session_timeout_s`（24h）先到者触发退出；若已跑满 20 轮还想 `--resume` 继续，需同时调大 `--max-episodes`（或 `--session-timeout`）。 |
+| `max_episodes` / `--max-episodes` | `200` | 单个 session 累计最多完成的**通过验收的 Episode 数**（仅当提交顺利运行、格式合法且只读 Analysis 判 `is_bug=false` 时才计为 1 个 episode；未通过的提交记为当前 episode 下的失败尝试 `attempt_id`，不消耗 episode 额度）。与 `session_timeout_s`（24h）先到者触发退出；若已达上限还想 `--resume`，需同时调大对应参数。 |
 | `session_timeout_s` / `--session-timeout` | `86400` (24h) | 单个 session 累计总墙钟上限。 |
 | `compact_trigger_tokens` / `--compact-trigger-tokens` | `120000` | 触发 Compact 的真实 `prompt_tokens` 阈值。若 vLLM 上限为 130K 或 24 路并发共享同一 vLLM，建议 CLI 覆盖为 `80000`–`96000` 以保住 prefix cache 命中率。 |
 | `compact_context_limit_tokens` / `--compact-context-limit-tokens` | `160000` | Compact 轮次的上下文硬上限（`prompt + completion <= limit`）。必须低于 vLLM `--max-model-len` 至少 8K–10K（如 130K 服务覆盖为 `120000`）。 |
@@ -77,7 +77,14 @@ JOB_ID=43593
 EXP="chaii_p8_$(date +%m%d_%H%M)"
 NUM_RUNS=4   # 4 或 8，不超过该 allocation 的 GPU 总数
 
-trap 'kill 0' INT TERM
+PIDS=()
+cleanup() {
+  trap - INT TERM
+  ((${#PIDS[@]})) && kill -TERM "${PIDS[@]}" 2>/dev/null || true
+  wait "${PIDS[@]}" 2>/dev/null || true
+}
+trap cleanup INT TERM
+
 for i in $(seq 0 $((NUM_RUNS - 1))); do
   srun --jobid="${JOB_ID}" --ntasks=1 --cpus-per-task=4 --gres=gpu:1 bash -c "
     export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 TOKENIZERS_PARALLELISM=false
@@ -88,9 +95,11 @@ for i in $(seq 0 $((NUM_RUNS - 1))); do
       --output-dir outputs/persistent_agent/${EXP}/run_${i} \
       --log-file logs/persistent_agent_${EXP}_run_${i}.log
   " &
+  PIDS+=($!)
   sleep 30   # 错峰启动，避免所有 session 在 t=0 同时冷启动砸向 vLLM
 done
-wait
+wait "${PIDS[@]}"
+trap - INT TERM
 ```
 
 ### 3.2 方案 B：提交 `sbatch` 数组作业（跨节点 4–24 路）
@@ -120,7 +129,14 @@ PYTHONPATH=src /research/d2/gds/zzchen2/anaconda/envs/aira-dojo/bin/python -m pe
 
 ```bash
 EXP="chaii_local_$(date +%m%d_%H%M)"
-trap 'kill 0' INT TERM
+PIDS=()
+cleanup() {
+  trap - INT TERM
+  ((${#PIDS[@]})) && kill -TERM "${PIDS[@]}" 2>/dev/null || true
+  wait "${PIDS[@]}" 2>/dev/null || true
+}
+trap cleanup INT TERM
+
 for gpu in 0 1 2 3; do
   CUDA_VISIBLE_DEVICES=${gpu} OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 TOKENIZERS_PARALLELISM=false \
   PYTHONPATH=src /research/d2/gds/zzchen2/anaconda/envs/aira-dojo/bin/python -m persistent_agent.src.run_session \
@@ -130,9 +146,11 @@ for gpu in 0 1 2 3; do
     --output-dir "outputs/persistent_agent/${EXP}/run_${gpu}" \
     --log-file "logs/persistent_agent_${EXP}_run_${gpu}.log" \
     > /dev/null 2>&1 &
+  PIDS+=($!)
   sleep 30
 done
-wait
+wait "${PIDS[@]}"
+trap - INT TERM
 ```
 
 ### 3.4 多路并行注意事项

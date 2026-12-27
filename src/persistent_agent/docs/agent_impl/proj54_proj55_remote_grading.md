@@ -384,7 +384,7 @@ ssh -NT \
 - `compact_trigger_tokens=120000`、`compact_context_limit_tokens=160000`
 - `reasoning_effort=medium`、`cold_start_edit_timeout_s=1800`、`episode_edit_timeout_s=1200`
 - `max_debug_bash_timeout_s=600`、`train_timeout_s=7200`、`analysis_max_turns=4`
-- `max_episodes=20`、`superimage_version=2026-07-macos-v1`
+- `max_episodes=200`（仅通过 Analysis 验收的提交计为 1 个 episode）、`superimage_version=2026-07-macos-v1`
 
 ### 6.1 proj54 单路（Singularity + 本地 grading）
 
@@ -493,7 +493,14 @@ set +a
 
 TASK=dog-breed-identification
 EXP="dog_breed_proj54_$(date +%m%d_%H%M)"
-trap 'kill 0' INT TERM
+PIDS=()
+cleanup() {
+  trap - INT TERM
+  ((${#PIDS[@]})) && kill -TERM "${PIDS[@]}" 2>/dev/null || true
+  wait "${PIDS[@]}" 2>/dev/null || true
+}
+trap cleanup INT TERM
+
 for GPU in 0 1 2 3; do
   CUDA_VISIBLE_DEVICES=$GPU OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 \
     OPENBLAS_NUM_THREADS=4 TOKENIZERS_PARALLELISM=false \
@@ -504,9 +511,11 @@ for GPU in 0 1 2 3; do
     --warmup-dir "data/mlebench_warmup/${TASK}/v1" \
     --output-dir "outputs/persistent_agent/${EXP}/run_${GPU}" \
     --log-file "logs/persistent_agent_${EXP}_run_${GPU}.log" &
+  PIDS+=($!)
   sleep 30
 done
-wait
+wait "${PIDS[@]}"
+trap - INT TERM
 ```
 
 proj55（4 路 local_conda，每路一张卡、共享 proj54 remote grader）：
@@ -521,7 +530,14 @@ set +a
 
 TASK=dog-breed-identification
 EXP="dog_breed_proj55_$(date +%m%d_%H%M)"
-trap 'kill 0' INT TERM
+PIDS=()
+cleanup() {
+  trap - INT TERM
+  ((${#PIDS[@]})) && kill -TERM "${PIDS[@]}" 2>/dev/null || true
+  wait "${PIDS[@]}" 2>/dev/null || true
+}
+trap cleanup INT TERM
+
 for GPU in 0 1 2 3; do
   CUDA_VISIBLE_DEVICES=$GPU OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 \
     OPENBLAS_NUM_THREADS=4 TOKENIZERS_PARALLELISM=false \
@@ -537,9 +553,11 @@ for GPU in 0 1 2 3; do
     --warmup-dir "data/mlebench_warmup/${TASK}/v1" \
     --output-dir "outputs/persistent_agent/${EXP}/run_${GPU}" \
     --log-file "logs/persistent_agent_${EXP}_run_${GPU}.log" &
+  PIDS+=($!)
   sleep 30
 done
-wait
+wait "${PIDS[@]}"
+trap - INT TERM
 ```
 
 proj55 没有容器/cgroup，GPU、CPU、内存和磁盘都是协作式隔离：必须避免多个 session 抢同一张

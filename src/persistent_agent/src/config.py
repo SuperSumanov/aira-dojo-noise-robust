@@ -110,7 +110,7 @@ class SessionConfig:
     default_submission_path: str = "submission.csv"
 
     # Session limits and features
-    max_episodes: int = 20
+    max_episodes: int = 200
     session_timeout_s: float = 86_400.0
     enable_vision: bool = False
 

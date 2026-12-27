@@ -133,6 +133,9 @@ class PersistentSession:
 
         # Mutable session state (checkpointed to session_state.json)
         self.episode_id = 1
+        self.attempt_id = 1
+        self.submission_id = 0
+        self.last_snapshot_tag: str | None = None
         self.segment_id = 0
         self.turn_id = 0
         self.compactions = 0
@@ -154,7 +157,9 @@ class PersistentSession:
             self._init_fresh()
 
     def _current_edit_budget_s(self) -> float:
-        return self.cfg.cold_start_edit_timeout_s if self.episode_id == 1 else self.cfg.episode_edit_timeout_s
+        if self.episode_id == 1 and self.attempt_id == 1:
+            return self.cfg.cold_start_edit_timeout_s
+        return self.cfg.episode_edit_timeout_s
 
     # ------------------------------------------------------------------
     # Initialization, git workspace setup, and hardware-agnostic resume
@@ -209,6 +214,9 @@ class PersistentSession:
 
         self._init_git_workspace()
         self.episode_id = int(state["episode_id"])
+        self.attempt_id = int(state.get("attempt_id", 1))
+        self.submission_id = int(state.get("submission_id", len(state.get("episodes", []))))
+        self.last_snapshot_tag = state.get("last_snapshot_tag")
         self.segment_id = int(state["segment_id"])
         self.turn_id = int(state["turn_id"])
         self.compactions = int(state.get("compactions", 0))
@@ -246,6 +254,9 @@ class PersistentSession:
         self.trace.save_state(
             {
                 "episode_id": self.episode_id,
+                "attempt_id": self.attempt_id,
+                "submission_id": self.submission_id,
+                "last_snapshot_tag": self.last_snapshot_tag,
                 "segment_id": self.segment_id,
                 "turn_id": self.turn_id,
                 "compactions": self.compactions,
@@ -576,13 +587,13 @@ class PersistentSession:
 
     def _snapshot_git_episode(self) -> _GitSnapshot:
         """Snapshot exact source code BEFORE training runs; report failures explicitly."""
-        tag = f"episode-{self.episode_id:03d}"
-        prev_tag = f"episode-{self.episode_id - 1:03d}" if self.episode_id > 1 else None
+        tag = f"ep{self.episode_id:03d}-a{self.attempt_id:02d}"
+        prev_tag = self.last_snapshot_tag
 
         add_res = self.executor.exec("git add -A", timeout_s=60.0)
         if add_res["exit_code"] != 0 or add_res["timed_out"]:
             err = f"git add -A failed (rc={add_res['exit_code']}, timed_out={add_res['timed_out']}): {add_res['stderr'][:400]}"
-            log.error("Episode %d snapshot error: %s", self.episode_id, err)
+            log.error("Episode %d attempt %d snapshot error: %s", self.episode_id, self.attempt_id, err)
             return _GitSnapshot(commit=None, diff_stat="", diff_text="", error=err)
 
         commit_res = self.executor.exec(
@@ -591,7 +602,7 @@ class PersistentSession:
         )
         if commit_res["exit_code"] != 0 or commit_res["timed_out"]:
             err = f"git commit/tag failed (rc={commit_res['exit_code']}, timed_out={commit_res['timed_out']}): {commit_res['stderr'][:400]}"
-            log.error("Episode %d snapshot error: %s", self.episode_id, err)
+            log.error("Episode %d attempt %d snapshot error: %s", self.episode_id, self.attempt_id, err)
             return _GitSnapshot(commit=None, diff_stat="", diff_text="", error=err)
 
         commit = commit_res["stdout"].strip().splitlines()[-1] if commit_res["stdout"].strip() else None
@@ -609,6 +620,7 @@ class PersistentSession:
         else:
             diff_stat = self.executor.exec("git show --stat --format='' HEAD 2>/dev/null || true", timeout_s=15.0)["stdout"]
             diff_text = ""
+        self.last_snapshot_tag = tag
         return _GitSnapshot(commit=commit, diff_stat=diff_stat, diff_text=diff_text, error=None)
 
     def _read_entry_source(self, entry_file: str) -> str:
@@ -642,7 +654,7 @@ class PersistentSession:
         exec_ok = train_res["exit_code"] == 0 and not train_res["timed_out"]
         train_log = format_exec_observation(train_res, max_chars=24_000)
 
-        ep_results_dir = self.output_dir / "episodes" / f"ep_{self.episode_id:03d}"
+        ep_results_dir = self.output_dir / "episodes" / f"ep_{self.episode_id:03d}_a{self.attempt_id:02d}"
         grade = self.grader.grade(
             submission_path=sub_path,
             results_output_dir=ep_results_dir,
@@ -683,24 +695,33 @@ class PersistentSession:
                 self.trace.append_llm_call(
                     {
                         "episode_id": self.episode_id,
+                        "attempt_id": self.attempt_id,
                         "parent_episode_id": self.episode_id - 1 if self.episode_id > 1 else None,
                         "segment_id": self.segment_id,
                         "turn_id": call["turn"],
                         "call_type": "analysis",
                         "trainable": False,
+                        "messages": call["messages"],
+                        "assistant_message": call["assistant_message"],
+                        "reasoning_content": call["reasoning_content"],
                         "prompt_tokens": call["prompt_tokens"],
                         "completion_tokens": call["completion_tokens"],
                         "finish_reason": call["finish_reason"],
                         "duration_s": call["duration_s"],
-                        "assistant_message": call["assistant_message"],
+                        "raw_extra": call["raw_extra"],
                     }
                 )
 
         passed = bool(exec_ok and grade.valid_submission and not analysis.is_bug)
+        if passed and snapshot.commit:
+            self.executor.exec(f"git tag -f 'episode-{self.episode_id:03d}' '{snapshot.commit}'", timeout_s=15.0)
+        self.submission_id += 1
         self.session_elapsed_s += time.monotonic() - eval_start
 
         ep_record = {
+            "submission_id": self.submission_id,
             "episode_id": self.episode_id,
+            "attempt_id": self.attempt_id,
             "parent_episode_id": self.episode_id - 1 if self.episode_id > 1 else None,
             "git_commit": snapshot.commit,
             "git_error": snapshot.error,
@@ -730,7 +751,9 @@ class PersistentSession:
         self.trace.append_episode(ep_record)
 
         public_ep = {
+            "submission_id": ep_record["submission_id"],
             "episode_id": ep_record["episode_id"],
+            "attempt_id": ep_record["attempt_id"],
             "git_commit": snapshot.commit,
             "entry_command": req.entry_command,
             "forced_fallback": req.forced_fallback,
@@ -815,7 +838,11 @@ class PersistentSession:
             req = self._run_edit_window()
             ep_record = self._run_episode_evaluation(req)
             results.append(ep_record)
-            self.episode_id += 1
+            if ep_record["passed"]:
+                self.episode_id += 1
+                self.attempt_id = 1
+            else:
+                self.attempt_id += 1
             self.edit_elapsed_s = 0.0
             self.edit_wall_s = 0.0
             self._checkpoint()

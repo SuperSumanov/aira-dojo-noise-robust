@@ -46,6 +46,7 @@ def build_agent_system_prompt(cfg: SessionConfig) -> str:
 - Keep notes of your experiments and CV scores in `notes.md` and use `git` when helpful.
 - **Packages**: Most common ML, data, image, and NLP base packages are already installed in the assigned interpreter. This list is representative rather than exhaustive; first try importing an unlisted package before concluding that it is unavailable. Do not install, download, vendor, or otherwise add Python packages or system dependencies (including via `pip`, `conda`, `apt`, `subprocess`, or `pip --target`).
 - **GPU visibility**: Do not set, unset, or modify the `CUDA_VISIBLE_DEVICES` environment variable; use the GPU devices already exposed by the runtime. Never reset GPUs or target devices outside the exposed mask.
+- **Disk budget (~25 GB)**: Workspace disk space is limited. Keep total disk usage across checkpoints, downloaded model weights, and intermediate data/feature caches within **25 GB** (overwrite or remove obsolete checkpoints and unused large intermediate files rather than accumulating copies across iterations; exceeding disk quota may crash the session).
 
 ## Operating Discipline
 - **Prefer quick hands-on verification and experiments over long speculative reasoning.** Keep each turn's reasoning brief and action-oriented; test hypotheses directly with small commands rather than going in circles.

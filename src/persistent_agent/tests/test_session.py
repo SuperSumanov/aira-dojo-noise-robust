@@ -111,24 +111,31 @@ def test_session_full_loop_compact_analysis_and_resume(tmp_path: Path):
             ),
             # Compact call
             _resp("Handoff: wrote solution.py, ready to submit.", prompt_tokens=1300),
-            # Submit episode 1
+            # Submit Episode 1 Attempt 1 (rejected by analysis -> stays on episode 1)
             _resp(
-                "Submitting ep 1.",
+                "Submitting ep 1 attempt 1.",
                 [("submit_and_evaluate", {"entry_command": "python3 solution.py", "entry_file": "solution.py"})],
                 prompt_tokens=400,
             ),
+            # Submit Episode 1 Attempt 2 (passes -> advances to episode 2)
+            _resp(
+                "Submitting ep 1 attempt 2.",
+                [("submit_and_evaluate", {"entry_command": "python3 solution.py", "entry_file": "solution.py"})],
+                prompt_tokens=450,
+            ),
         ]
     )
-    # Analysis agent inspects solution.py with read_file then rejects ep 1
+    # Analysis agent rejects attempt 1, then approves attempt 2.
     analysis_llm_part1 = ScriptedLLM(
         [
             _resp("", [("read_file", {"path": "solution.py"})]),
             _resp("", [("submit_review", {"is_bug": True, "summary": "Missing CV split.", "metric": None})]),
+            _resp("", [("submit_review", {"is_bug": False, "summary": "Fixed CV split.", "metric": 0.60})]),
         ]
     )
-    grader_part1 = FakeGrader([(True, 0.55, 0.58)])
+    grader_part1 = FakeGrader([(True, 0.55, 0.58), (True, 0.59, 0.61)])
 
-    # Run only Episode 1 first (max_episodes=1), then resume for Episode 2.
+    # Run until 1 passing episode completes (takes 2 attempts), then resume for Episode 2.
     cfg.max_episodes = 1
     with LocalDaemonExecutor(working_dir=work_dir) as ex:
         session1 = PersistentSession(
@@ -143,10 +150,12 @@ def test_session_full_loop_compact_analysis_and_resume(tmp_path: Path):
         )
         res1 = session1.run()
 
-    assert len(res1) == 1
-    assert res1[0]["passed"] is False
-    assert res1[0]["is_bug"] is True
+    assert len(res1) == 2
+    assert res1[0]["episode_id"] == 1 and res1[0]["attempt_id"] == 1 and res1[0]["passed"] is False
+    assert res1[1]["episode_id"] == 1 and res1[1]["attempt_id"] == 2 and res1[1]["passed"] is True
     assert res1[0]["test_score"] == pytest.approx(0.58)
+    assert session1.episode_id == 2
+    assert session1.attempt_id == 1
     assert session1.compactions == 1
     assert session1.segment_id == 1
 
@@ -185,6 +194,7 @@ def test_session_full_loop_compact_analysis_and_resume(tmp_path: Path):
 
     assert len(res2) == 1
     assert res2[0]["episode_id"] == 2
+    assert res2[0]["attempt_id"] == 1
     assert res2[0]["forced_fallback"] is True
     assert res2[0]["passed"] is True
     assert res2[0]["cv_metric"] == pytest.approx(0.62)
@@ -195,11 +205,12 @@ def test_session_full_loop_compact_analysis_and_resume(tmp_path: Path):
     # Check JSONL traces
     llm_rows = [json.loads(l) for l in (output_dir / "llm_calls.jsonl").read_text().splitlines()]
     ep_rows = [json.loads(l) for l in (output_dir / "episodes.jsonl").read_text().splitlines()]
-    assert len(ep_rows) == 2
+    assert len(ep_rows) == 3
     assert ep_rows[0]["git_commit"] is not None
     assert ep_rows[0]["git_error"] is None
     assert any(r["call_type"] == "compact" and r["trainable"] is True for r in llm_rows)
-    assert any(r["call_type"] == "analysis" and r["trainable"] is False for r in llm_rows)
+    analysis_rows = [r for r in llm_rows if r["call_type"] == "analysis"]
+    assert analysis_rows and all(r["trainable"] is False and len(r["messages"]) >= 2 for r in analysis_rows)
     # Verify entry_file source was inlined into the analysis prompt.
     assert "OOF CV: 0.62" in analysis_llm_part1.calls[0]["messages"][1]["content"]
 
@@ -217,15 +228,26 @@ def test_execution_failure_skips_analysis_and_ignores_hf_cache(tmp_path: Path):
     )
 
     bad_script = "raise RuntimeError('boom')\n"
+    fixed_script = (
+        "from pathlib import Path\n"
+        "Path('submission.csv').write_text('id,PredictionString\\n1,ok\\n')\n"
+        "print('OOF CV: 0.51')\n"
+    )
     agent_llm = ScriptedLLM(
         [
-            _resp("Creating .hf cache and failing script.", [("write_file", {"path": "solution.py", "content": bad_script})]),
+            _resp("Creating failing script.", [("write_file", {"path": "solution.py", "content": bad_script})]),
             _resp("Submitting failing script.", [("submit_and_evaluate", {"entry_command": "python3 solution.py"})]),
+            _resp("Fixing script.", [("write_file", {"path": "solution.py", "content": fixed_script})]),
+            _resp("Submitting fixed script.", [("submit_and_evaluate", {"entry_command": "python3 solution.py"})]),
         ]
     )
-    # Analysis LLM must NOT be called when execution fails.
-    analysis_llm = ScriptedLLM([])
-    grader = FakeGrader([])
+    # Analysis LLM must NOT be called on Attempt 1 (execution failure), only on Attempt 2 (success).
+    analysis_llm = ScriptedLLM(
+        [
+            _resp("", [("submit_review", {"is_bug": False, "summary": "Clean run.", "metric": 0.51})]),
+        ]
+    )
+    grader = FakeGrader([(True, 0.50, 0.52)])
 
     with LocalDaemonExecutor(working_dir=work_dir) as ex:
         # Simulate a large .hf/ cache directory that must be ignored by git snapshot.
@@ -245,11 +267,14 @@ def test_execution_failure_skips_analysis_and_ignores_hf_cache(tmp_path: Path):
         res = session.run()
         tracked = ex.exec("git ls-files")["stdout"]
 
-    assert len(res) == 1
+    assert len(res) == 2
+    assert res[0]["episode_id"] == 1 and res[0]["attempt_id"] == 1
     assert res[0]["passed"] is False
     assert res[0]["analysis_skipped"] is True
     assert res[0]["analysis_turns"] == 0
-    assert len(analysis_llm.calls) == 0
+    assert res[1]["episode_id"] == 1 and res[1]["attempt_id"] == 2
+    assert res[1]["passed"] is True
+    assert len(analysis_llm.calls) == 1
     assert res[0]["git_commit"] is not None
     assert "solution.py" in tracked
     assert ".hf/weights.bin" not in tracked

@@ -87,7 +87,41 @@ def receipt_mutations(base):
     copy["decisions"][0]["projected"]=copy["decisions"][1]["projected"]
     denied(verify,copy,**limits)
     denied(verify,dict(base,decisions=base["decisions"][1:]),**limits)
+    for field,value in (("run","other"),("event",base["events"][-1]["event"])):
+        copy=deepcopy(base)
+        copy["decisions"][0]["point"][field]=value
+        denied(verify,copy,**limits)
+    for change in (dict(submit_index=-1),dict(trigger="wall",submit_index=None)):
+        copy=deepcopy(base)
+        first=next(e for e in copy["events"] if e["kind"]=="handoff")
+        first.update(change)
+        copy["attempts"][0].update(change)
+        denied(verify,copy,**limits)
+    copy=deepcopy(base)
+    next(e for e in copy["events"] if e["kind"]=="trace")["call"]=True
+    denied(verify,copy,**limits)
+    copy=deepcopy(base)
+    copy["attempts"][0]["attempt"]=True
+    denied(verify,copy,**limits)
+    copy=deepcopy(base)
+    copy["attempts"][1]["derived_from"]="initial"
+    denied(verify,copy,**limits)
+    copy=deepcopy(base)
+    last=[e for e in copy["events"] if e["kind"]=="handoff"][-1]
+    last["tree"]=copy["attempts"][-1]["tree"]=copy["attempts"][-2]["tree"]
+    denied(verify,copy,**limits)
+    copy=deepcopy(base)
+    item=next(e for e in copy["events"] if e.get("observed"))
+    item["observed"].append([item["observed"][0][0],"summary"])
+    denied(verify,copy,**limits)
+    denied(as_of,copy["events"],item["order"])
+    need_before=item["order"]-1
+    check(as_of(copy["events"],need_before)==as_of(base["events"],need_before),523)
     es=base["events"]
+    for position in range(1,len(es)+1):
+        prefix=es[:position]
+        check(as_of(prefix,position)==as_of(es,position)==
+              as_of(prefix+[None,{}],position),524)
     i=next(e["order"] for e in es if e["kind"]=="request" and e["call"]==4)
     earlier,after=as_of(es,i-1),as_of(es,i)
     check(earlier["paid_s"]==after["paid_s"] and len(earlier["first_delivery"])==1 and

@@ -20,6 +20,18 @@ def equal(a,b):
     return json.dumps(a,sort_keys=True,allow_nan=False)==json.dumps(b,sort_keys=True,allow_nan=False)
 
 
+def observed_sources(values, known):
+    """The emitter visits each previous submission once, in increasing order."""
+    need(type(values) is list,354)
+    previous=0
+    for item in values:
+        need(type(item) is list and len(item)==2,354)
+        sid,mode=item
+        need(label(sid) and sid in known and sid>previous and mode in ("direct","summary"),354)
+        previous=sid
+        yield sid,mode
+
+
 def as_of(events, order):
     """Inclusive logical cutoff. Never read retrospective attempt objects or later rows."""
     need(label(order) and order<=len(events),350)
@@ -38,8 +50,7 @@ def as_of(events, order):
             pending.add(sid)
         if e["kind"]=="request":
             current=[]
-            for sid,mode in e["observed"]:
-                need(label(sid) and sid in pending and mode in ("summary","direct"),353)
+            for sid,mode in observed_sources(e["observed"],pending):
                 row=dict(source=sid,mode=mode)
                 current.append(row)
                 visible.setdefault(sid,dict(order=i,at=start,via=e["operator"],**row))
@@ -85,6 +96,7 @@ def verify(doc, *, deadline, call_limit, attempt_limit):
     sent=ordinary=receipts=closes=0
     session=None
     boundary={}
+    handoffs={}
     windows=restores=0
     expected=(1,1)
     pending=None
@@ -107,11 +119,13 @@ def verify(doc, *, deadline, call_limit, attempt_limit):
             session=(e["episode"],e["attempt"])
             need(session==expected and pending is None and closes==receipts,305)
             edit=wall=0.
+            last_change=None
             need(e["session_s"]==native and e["edit_s"]==edit and e["edit_wall_s"]==wall,306)
         else:
             need(session==(e["episode"],e["attempt"]),307)
         if k=="request_boundary":
             need(e["remaining"]==deadline-paid,308)
+            if last_change is not None:need(e["tree"]==last_change["tree"],355)
             boundary[order]=dict(paid_s=paid,session_s=native,edit_s=edit,edit_wall_s=wall,
                 episode=session[0],attempt=session[1],deadline=deadline,
                 calls_left=call_limit-sent,attempts_left=attempt_limit-receipts)
@@ -122,8 +136,7 @@ def verify(doc, *, deadline, call_limit, attempt_limit):
             ordinary+=int(e["operator"]=="agent_turn")
             if e["operator"]=="agent_turn":need(order-1 in boundary,340)
             pending=("call",paid,e["operator"])
-            for source,method in e["observed"]:
-                need(label(source) and source in by_id and method in ("direct","summary"),311)
+            for source,method in observed_sources(e["observed"],by_id):
                 key=exposed.setdefault(source,dict(first_delivery=paid,delivery_via=
                     "compact" if e["operator"]=="compact" else "ordinary",
                     ordinary_delivery=None,ordinary_mode=None))
@@ -137,10 +150,11 @@ def verify(doc, *, deadline, call_limit, attempt_limit):
             if pending[2]=="compact":native+=model
         if k=="trace":
             need(pending and pending[0]=="call" and events[order-2]["kind"]=="generate"
-                 and e["call"]==sent and e["operator"]==pending[2],313)
+                 and label(e["call"]) and e["call"]==sent and e["operator"]==pending[2],313)
         if k=="tool":
             need(pending and pending[0]=="call" and pending[2]=="agent_turn"
                  and events[order-2]["kind"]=="trace",314)
+            last_change=e
         if k=="checkpoint" and e["post_receipt"] is False:
             need(pending and pending[0]=="call" and events[order-2]["kind"] in ("trace","tool"),315)
             if pending[2]=="agent_turn":
@@ -152,8 +166,11 @@ def verify(doc, *, deadline, call_limit, attempt_limit):
         if k=="handoff":
             need(pending is None and receipts<attempt_limit and paid<deadline and
                  e["edit_s"]==edit and e["edit_wall_s"]==wall and e["session_s"]==native,316)
-            need((e["trigger"]=="explicit" and type(e["submit_index"]) is int) or
+            need((e["trigger"]=="explicit" and type(e["submit_index"]) is int and e["submit_index"]>=0) or
                  (e["trigger"] in ("active_edit","wall","turn_limit") and e["submit_index"] is None),317)
+            if last_change is not None:need(e["tree"]==last_change["tree"],355)
+            need(session not in handoffs,356)
+            handoffs[session]=e
             pending=("eval",paid,e)
             timeout=False
             drained=True
@@ -181,6 +198,7 @@ def verify(doc, *, deadline, call_limit, attempt_limit):
                      e["session_s"]==native and len(attempts)>=receipts,324)
                 a=attempts[receipts-1]
                 need(label(a["submission"]) and a["submission"]==receipts and
+                     label(a["episode"]) and label(a["attempt"]) and
                      session==(a["episode"],a["attempt"]) and a["trigger_at"]==pending[1] and
                      a["trigger"]==pending[2]["trigger"] and a["tree"]==pending[2]["tree"] and
                      equal(a["submit_index"],pending[2]["submit_index"]) and
@@ -191,6 +209,8 @@ def verify(doc, *, deadline, call_limit, attempt_limit):
                      and a["git_parent"]==(attempts[receipts-2]["tree"] if receipts>1 else None),326)
                 # This fixture has no separate bug veto after a valid execution.
                 need(a["graded"] is a["passed"] and not (timeout and a["graded"]),341)
+                if last_change is not None:
+                    need(a["derived_from"]==last_change["derived_from"],355)
                 by_id[receipts]=a
                 expected=(session[0]+1,1) if a["passed"] else (session[0],session[1]+1)
                 pending=("post",receipts)
@@ -218,13 +238,31 @@ def verify(doc, *, deadline, call_limit, attempt_limit):
     for entry in doc["decisions"]:
         row=entry.get("point",entry)
         position=row.get("order")
-        need(position in boundary and all(row.get(k)==v for k,v in boundary[position].items()),343)
+        need(label(position) and position in boundary and
+             all(type(row.get(k)) in (int,float) and row[k]==v for k,v in boundary[position].items()),343)
+        origin=events[position-1]
+        # Full decisions promise both keys. Compact paired projections lack these keys.
+        for name in ("run","event"):
+            if "point" in entry or name in row:
+                need(row.get(name)==origin[name],357)
+        if "tree" in row:need(row["tree"]==origin["tree"],355)
+        submitted=handoffs.get((origin["episode"],origin["attempt"]))
+        if submitted is not None:
+            need(position<submitted["order"],356)
+            how=submitted["trigger"]
+            for flag,value,limit in (("active_edit","edit_s","active_limit"),
+                                     ("wall","edit_wall_s","wall_limit")):
+                if how==flag and row.get(limit) is not None:
+                    need(amount(row[limit]) and submitted[value]>=row[limit],358)
+            if how=="wall" and row.get("active_limit") is not None:
+                need(amount(row["active_limit"]) and submitted["edit_s"]<row["active_limit"],358)
         if "projected" in entry:
             from opportunity import assess
             need(equal(entry["projected"],assess(**row)),344)
         elif "source_visible_on_request" in row:
             source=row["source_visible_on_request"]
-            need(position<len(events) and [source,"direct"] in events[position].get("observed",[]),345)
+            need(label(source) and position<len(events) and
+                 [source,"direct"] in events[position].get("observed",[]),345)
     if "repair_calls" not in doc:
         need(len(doc["decisions"])==len(boundary) and
              [d["point"]["order"] for d in doc["decisions"]]==list(boundary),346)

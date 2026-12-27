@@ -117,3 +117,30 @@ new file mode 100644
 +        "Code-generating prompts must tell the agent to preserve "
 +        f"CUDA_VISIBLE_DEVICES; missing from: {missing}"
 +    )
+diff --git a/src/persistent_agent/src/prompts.py b/src/persistent_agent/src/prompts.py
+--- a/src/persistent_agent/src/prompts.py
++++ b/src/persistent_agent/src/prompts.py
+@@ -139,2 +139,3 @@
+ The main entry script and recent git diff are provided in your initial prompt. You also have read-only tools (`read_file`, `list_files`, `grep_files`) to inspect imported helper modules in the session workspace (use relative paths), and you MUST finish by calling `submit_review`.
++Flag any code that sets, unsets, or modifies GPU visibility. Do not set, unset, or modify the `CUDA_VISIBLE_DEVICES` environment variable; use the GPU devices already exposed by the runtime.
+ If the entry script is self-contained and clear, call `submit_review` directly in 1 turn without unnecessary tool calls.
+diff --git a/src/persistent_agent/tests/test_cuda_visible_devices_prompt_guard.py b/src/persistent_agent/tests/test_cuda_visible_devices_prompt_guard.py
+new file mode 100644
+--- /dev/null
++++ b/src/persistent_agent/tests/test_cuda_visible_devices_prompt_guard.py
+@@ -0,0 +1,15 @@
++"""Guardrail tests for persistent-agent prompt construction."""
++
++from persistent_agent.src.config import SessionConfig
++from persistent_agent.src.prompts import ANALYSIS_SYSTEM_PROMPT, build_agent_system_prompt
++
++GUARD = (
++    "Do not set, unset, or modify the `CUDA_VISIBLE_DEVICES` environment variable; "
++    "use the GPU devices already exposed by the runtime."
++)
++
++
++def test_persistent_agent_prompts_preserve_cuda_visible_devices() -> None:
++    for backend in ("singularity", "local_conda"):
++        assert GUARD in build_agent_system_prompt(SessionConfig(runtime_backend=backend))
++    assert GUARD in ANALYSIS_SYSTEM_PROMPT

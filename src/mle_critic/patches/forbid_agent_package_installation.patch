@@ -149,3 +149,32 @@ index 0000000..d76089f
 +        "Code-generating prompts must tell the agent to try importing an "
 +        f"unlisted package before assuming it is unavailable; missing from: {missing}"
 +    )
+diff --git a/src/persistent_agent/src/prompts.py b/src/persistent_agent/src/prompts.py
+--- a/src/persistent_agent/src/prompts.py
++++ b/src/persistent_agent/src/prompts.py
+@@ -160,2 +160,3 @@
+ - If `is_bug=false`, write a concise 2-3 sentence summary of empirical findings without proposing new directions.
++- **Package policy violations**: Most common ML, data, image, and NLP base packages are preinstalled, and the installed package inventory is representative rather than exhaustive. Generated code must first try importing an unlisted package before concluding it is unavailable and must not install, download, vendor, or otherwise add Python packages or system dependencies (including via `pip`, `conda`, `apt`, `subprocess`, or `pip --target`).
+ """
+diff --git a/src/persistent_agent/tests/test_package_policy_prompt_guard.py b/src/persistent_agent/tests/test_package_policy_prompt_guard.py
+new file mode 100644
+--- /dev/null
++++ b/src/persistent_agent/tests/test_package_policy_prompt_guard.py
+@@ -0,0 +1,17 @@
++"""Guardrail tests for persistent-agent package policy prompts."""
++
++from persistent_agent.src.config import SessionConfig
++from persistent_agent.src.prompts import ANALYSIS_SYSTEM_PROMPT, build_agent_system_prompt
++
++
++def test_agent_prompt_forbids_package_installation() -> None:
++    prompt = build_agent_system_prompt(SessionConfig())
++    assert "Most common ML, data, image, and NLP" in prompt
++    assert "first try importing" in prompt
++    assert "Do not install, download, vendor, or otherwise add Python packages" in prompt
++
++
++def test_analysis_prompt_flags_package_policy_violations() -> None:
++    assert "Package policy violations" in ANALYSIS_SYSTEM_PROMPT
++    assert "first try importing" in ANALYSIS_SYSTEM_PROMPT
++    assert "must not install, download, vendor" in ANALYSIS_SYSTEM_PROMPT

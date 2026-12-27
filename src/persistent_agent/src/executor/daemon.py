@@ -37,6 +37,8 @@ class DaemonState:
     def __init__(self, workspace: Path, auth_token: str) -> None:
         self.workspace = workspace.resolve()
         self.auth_token = auth_token
+        data_link = self.workspace / "data"
+        self.read_only_data_dir = data_link.resolve() if data_link.exists() or data_link.is_symlink() else None
         self._lock = threading.Lock()
         self._active_pgids: set[int] = set()
 
@@ -61,21 +63,44 @@ class DaemonState:
         return killed
 
 
-def _resolve_workspace_path(workspace: Path, raw_path: str, *, allow_root: bool = False) -> Path:
+def _resolve_workspace_path(
+    state: DaemonState,
+    raw_path: str,
+    *,
+    allow_root: bool = False,
+) -> Path:
     if not isinstance(raw_path, str) or not raw_path.strip():
         raise ValueError("path must be a non-empty string")
     candidate = Path(raw_path)
-    resolved = (workspace / candidate if not candidate.is_absolute() else candidate).resolve()
-    if not resolved.is_relative_to(workspace):
+    if candidate.is_absolute() and (candidate == Path("/workspace") or Path("/workspace") in candidate.parents):
+        candidate = state.workspace / candidate.relative_to("/workspace")
+    lexical = state.workspace / candidate if not candidate.is_absolute() else candidate
+    resolved = lexical.resolve()
+    in_workspace = resolved == state.workspace or resolved.is_relative_to(state.workspace)
+    in_read_only_data = (
+        state.read_only_data_dir is not None
+        and (resolved == state.read_only_data_dir or resolved.is_relative_to(state.read_only_data_dir))
+    )
+    if not (in_workspace or in_read_only_data):
         raise ValueError(f"Path escapes workspace: {raw_path}")
-    if not allow_root and resolved == workspace:
+    if not allow_root and resolved in {state.workspace, state.read_only_data_dir}:
         raise ValueError(f"Path must point to a file inside workspace: {raw_path}")
     return resolved
 
 
-def _is_under_readonly_data(workspace: Path, path: Path) -> bool:
-    data_dir = (workspace / "data").resolve()
-    return path == data_dir or path.is_relative_to(data_dir)
+def _is_under_readonly_data(state: DaemonState, path: Path) -> bool:
+    data_dir = state.read_only_data_dir
+    return data_dir is not None and (path == data_dir or path.is_relative_to(data_dir))
+
+
+def _display_path(state: DaemonState, path: Path) -> str:
+    if path == state.read_only_data_dir:
+        return "data"
+    if state.read_only_data_dir is not None and path.is_relative_to(state.read_only_data_dir):
+        return str(Path("data") / path.relative_to(state.read_only_data_dir))
+    if path == state.workspace:
+        return "."
+    return str(path.relative_to(state.workspace))
 
 
 # ---------------------------------------------------------------------------
@@ -176,7 +201,7 @@ def handle_exec(state: DaemonState, payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def handle_read_file(state: DaemonState, payload: dict[str, Any]) -> dict[str, Any]:
-    path = _resolve_workspace_path(state.workspace, payload["path"])
+    path = _resolve_workspace_path(state, payload["path"])
     if not path.is_file():
         raise FileNotFoundError(f"File not found: {payload['path']}")
     size = path.stat().st_size
@@ -207,7 +232,7 @@ def handle_read_file(state: DaemonState, payload: dict[str, Any]) -> dict[str, A
         )
 
     return {
-        "path": str(path.relative_to(state.workspace)),
+        "path": _display_path(state, path),
         "total_lines": total_lines,
         "start_line": start_line,
         "end_line": end_line,
@@ -216,8 +241,8 @@ def handle_read_file(state: DaemonState, payload: dict[str, Any]) -> dict[str, A
 
 
 def handle_edit_file(state: DaemonState, payload: dict[str, Any]) -> dict[str, Any]:
-    path = _resolve_workspace_path(state.workspace, payload["path"])
-    if _is_under_readonly_data(state.workspace, path):
+    path = _resolve_workspace_path(state, payload["path"])
+    if _is_under_readonly_data(state, path):
         raise PermissionError("Cannot modify read-only /workspace/data")
     if not path.is_file():
         raise FileNotFoundError(f"File not found: {payload['path']}")
@@ -238,15 +263,15 @@ def handle_edit_file(state: DaemonState, payload: dict[str, Any]) -> dict[str, A
     updated = text.replace(old_str, new_str, 1)
     path.write_text(updated, encoding="utf-8")
     return {
-        "path": str(path.relative_to(state.workspace)),
+        "path": _display_path(state, path),
         "bytes": len(updated.encode("utf-8")),
         "lines": len(updated.splitlines()),
     }
 
 
 def handle_write_file(state: DaemonState, payload: dict[str, Any]) -> dict[str, Any]:
-    path = _resolve_workspace_path(state.workspace, payload["path"])
-    if _is_under_readonly_data(state.workspace, path):
+    path = _resolve_workspace_path(state, payload["path"])
+    if _is_under_readonly_data(state, path):
         raise PermissionError("Cannot write into read-only /workspace/data")
     content = payload.get("content")
     if not isinstance(content, str):
@@ -254,14 +279,14 @@ def handle_write_file(state: DaemonState, payload: dict[str, Any]) -> dict[str, 
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
     return {
-        "path": str(path.relative_to(state.workspace)),
+        "path": _display_path(state, path),
         "bytes": len(content.encode("utf-8")),
         "lines": len(content.splitlines()),
     }
 
 
 def handle_read_image(state: DaemonState, payload: dict[str, Any]) -> dict[str, Any]:
-    path = _resolve_workspace_path(state.workspace, payload["path"])
+    path = _resolve_workspace_path(state, payload["path"])
     if not path.is_file():
         raise FileNotFoundError(f"Image not found: {payload['path']}")
     mime_type, _ = mimetypes.guess_type(str(path))
@@ -293,7 +318,7 @@ def handle_read_image(state: DaemonState, payload: dict[str, Any]) -> dict[str, 
         raise ValueError(f"Image still exceeds {MAX_IMAGE_BYTES} bytes after resizing ({len(raw)} bytes)")
 
     return {
-        "path": str(path.relative_to(state.workspace)),
+        "path": _display_path(state, path),
         "mime_type": mime_type,
         "width": width,
         "height": height,
@@ -304,7 +329,7 @@ def handle_read_image(state: DaemonState, payload: dict[str, Any]) -> dict[str, 
 
 def handle_list_files(state: DaemonState, payload: dict[str, Any]) -> dict[str, Any]:
     raw_path = payload.get("path", ".")
-    root = _resolve_workspace_path(state.workspace, raw_path, allow_root=True)
+    root = _resolve_workspace_path(state, raw_path, allow_root=True)
     if not root.is_dir():
         raise NotADirectoryError(f"Not a directory: {raw_path}")
     max_depth = max(1, int(payload.get("max_depth", 3)))
@@ -326,7 +351,7 @@ def handle_list_files(state: DaemonState, payload: dict[str, Any]) -> dict[str, 
                 truncated = True
                 break
             file_path = current / name
-            rel = str(file_path.relative_to(state.workspace))
+            rel = _display_path(state, file_path)
             try:
                 size = file_path.stat().st_size
             except OSError:
@@ -335,7 +360,7 @@ def handle_list_files(state: DaemonState, payload: dict[str, Any]) -> dict[str, 
         if truncated:
             break
 
-    return {"root": str(root.relative_to(state.workspace)), "entries": entries, "truncated": truncated}
+    return {"root": _display_path(state, root), "entries": entries, "truncated": truncated}
 
 
 def handle_grep_files(state: DaemonState, payload: dict[str, Any]) -> dict[str, Any]:
@@ -343,7 +368,7 @@ def handle_grep_files(state: DaemonState, payload: dict[str, Any]) -> dict[str, 
     if not isinstance(pattern, str) or not pattern:
         raise ValueError("pattern must be a non-empty string")
     raw_path = payload.get("path", ".")
-    root = _resolve_workspace_path(state.workspace, raw_path, allow_root=True)
+    root = _resolve_workspace_path(state, raw_path, allow_root=True)
     max_matches = max(1, int(payload.get("max_matches", 100)))
     regex = re.compile(pattern)
 
@@ -361,7 +386,7 @@ def handle_grep_files(state: DaemonState, payload: dict[str, Any]) -> dict[str, 
             text = data.decode("utf-8", errors="replace")
         except OSError:
             return
-        rel = str(file_path.relative_to(state.workspace))
+        rel = _display_path(state, file_path)
         for line_no, line in enumerate(text.splitlines(), 1):
             if regex.search(line):
                 matches.append({"path": rel, "line": line_no, "text": line[:300]})

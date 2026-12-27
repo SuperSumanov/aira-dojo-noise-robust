@@ -205,7 +205,7 @@ src/persistent_agent/
    - `v2` 在 Ep 11–14 放行后一直停留在 `xlm-roberta-base` 上调 `REPEATS 1→2→3→2`（每轮跑 10–15 个 fold 耗 45–70 分钟），没有切换到更强的任务匹配预训练骨干（如 QA 预训练大模型）。
 5. **（已定位的小问题）**：`logging.basicConfig` 需加 `force=True`（已补，在 `v3` 上验证 `logs/` 落盘正常）；当前 `vLLM` 共享服务设了 `image=0`，多模态 `read_image` 需等开启图像输入后再实测。
 
-### 6.3 下一轮改进计划（待讨论确认后实施）
+### 6.3 下一轮改进计划（已实施）
 
 1. **轻量化只读 Analysis Agent（目标：减少约 80% 的 Analysis 耗时）**
    - 初始 prompt 直接内联 `entry_file` 全文（如上限 24KB）和相对上一轮的 `git diff`（上限 8KB），把 `analysis_max_turns` 默认降到 `4`。单文件场景争取 1–2 轮直接 `submit_review`，涉及其他自定义模块时再用 `read_file` / `grep_files` 补读。

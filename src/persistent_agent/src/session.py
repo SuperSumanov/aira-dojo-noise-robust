@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import SessionConfig
-from .evaluation import AnalysisResult, HostGrader, run_readonly_analysis
+from .evaluation import AnalysisResult, GraderProtocol, run_readonly_analysis
 from .executor.client import ExecutorClient, ExecutorError
 from .llm_client import OpenAIChatClient
 from .prompts import (
@@ -25,6 +25,7 @@ from .trace import TraceStore
 log = logging.getLogger(__name__)
 
 _DEFAULT_GITIGNORE = """# Ignore read-only data mount, caches, model weights, and heavy artifacts
+data
 data/
 .home/
 .local/
@@ -107,7 +108,7 @@ class PersistentSession:
         executor: ExecutorClient,
         agent_llm: OpenAIChatClient,
         analysis_llm: OpenAIChatClient,
-        grader: HostGrader,
+        grader: GraderProtocol,
         working_dir: Path,
         output_dir: Path,
         resume: bool = False,
@@ -164,7 +165,7 @@ class PersistentSession:
             "gpu=$(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null || echo 'CPU-only'); "
             "cpus=$(nproc 2>/dev/null || echo '?'); "
             "mem=$(free -h 2>/dev/null | awk '/Mem:/{print $2}'); "
-            "echo \"GPU: ${gpu} | CPUs: ${cpus} | RAM: ${mem}\"",
+            "echo \"GPU: ${gpu} | CPUs: ${cpus} | RAM: ${mem} | CUDA_VISIBLE_DEVICES: ${CUDA_VISIBLE_DEVICES:-unset}\"",
             timeout_s=15.0,
         )
         return res["stdout"].strip() or "Unknown hardware"
@@ -227,7 +228,7 @@ class PersistentSession:
                     "role": "user",
                     "content": (
                         f"[Host notice: session resumed on new hardware -> {self.hardware_info}. "
-                        "Your /workspace files and git history are intact.]"
+                        "Your workspace files and git history are intact.]"
                     ),
                 }
             )

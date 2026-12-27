@@ -223,6 +223,11 @@ class SingularityExecutor(_ManagedDaemonBase):
         }
         for gpu_var in ("CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER"):
             if gpu_var in os.environ:
+                if gpu_var in self.extra_env and str(self.extra_env[gpu_var]) != os.environ[gpu_var]:
+                    raise ValueError(
+                        f"extra_env cannot override launcher-assigned {gpu_var}: "
+                        f"configured {self.extra_env[gpu_var]!r}, assigned {os.environ[gpu_var]!r}"
+                    )
                 container_env[gpu_var] = os.environ[gpu_var]
         for proxy_var in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
             if os.environ.get(proxy_var):
@@ -230,6 +235,9 @@ class SingularityExecutor(_ManagedDaemonBase):
         container_env.setdefault("no_proxy", "127.0.0.1,localhost")
         container_env.setdefault("NO_PROXY", "127.0.0.1,localhost")
         container_env.update(self.extra_env)
+        for gpu_var in ("CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER"):
+            if gpu_var in os.environ:
+                container_env[gpu_var] = os.environ[gpu_var]
 
         cmd = [
             self.runtime_executable,
@@ -276,13 +284,94 @@ class SingularityExecutor(_ManagedDaemonBase):
 
 
 class LocalDaemonExecutor(_ManagedDaemonBase):
-    """Runs exec_daemon.py directly in a local subprocess (used for CPU unit tests)."""
+    """Runs exec_daemon.py directly in a local subprocess."""
+
+    def __init__(
+        self,
+        *,
+        working_dir: Path,
+        startup_timeout_s: float = 60.0,
+        python_executable: str | Path | None = None,
+        public_data_dir: Path | None = None,
+        extra_env: Mapping[str, str] | None = None,
+        isolate_home: bool = False,
+    ) -> None:
+        super().__init__(working_dir=working_dir, startup_timeout_s=startup_timeout_s)
+        self.python_executable = Path(python_executable or sys.executable).expanduser().resolve()
+        if not self.python_executable.is_file() or not os.access(self.python_executable, os.X_OK):
+            raise FileNotFoundError(f"Local Python interpreter is not executable: {self.python_executable}")
+
+        self.public_data_dir = Path(public_data_dir).expanduser().resolve() if public_data_dir else None
+        if self.public_data_dir is not None and not self.public_data_dir.is_dir():
+            raise FileNotFoundError(f"Public data directory not found: {self.public_data_dir}")
+
+        self.extra_env = {str(k): str(v) for k, v in (extra_env or {}).items()}
+        self.isolate_home = isolate_home
+
+    def _ensure_public_data_link(self) -> None:
+        if self.public_data_dir is None:
+            return
+        data_path = self.working_dir / "data"
+        if data_path.is_symlink():
+            if data_path.resolve() != self.public_data_dir:
+                data_path.unlink()
+                data_path.symlink_to(self.public_data_dir, target_is_directory=True)
+        elif data_path.exists():
+            if data_path.resolve() != self.public_data_dir:
+                raise FileExistsError(
+                    f"Workspace data path already exists and is not the requested public data link: {data_path}"
+                )
+        else:
+            data_path.symlink_to(self.public_data_dir, target_is_directory=True)
 
     def _build_command_and_env(self) -> tuple[list[str], dict[str, str]]:
         env = dict(os.environ)
+        env.pop("PYTHONHOME", None)
+        env.pop("PYTHONPATH", None)
+        self._ensure_public_data_link()
+
+        if self.isolate_home:
+            home_dir = self.working_dir / ".home"
+            cache_dir = home_dir / ".cache"
+            (home_dir / ".local").mkdir(parents=True, exist_ok=True)
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            env.update(
+                {
+                    "HOME": str(home_dir),
+                    "PYTHONUSERBASE": str(self.working_dir / ".local"),
+                    "XDG_CACHE_HOME": str(cache_dir),
+                    "XDG_CONFIG_HOME": str(home_dir / ".config"),
+                    "HF_HOME": str(cache_dir / "huggingface"),
+                    "TORCH_HOME": str(cache_dir / "torch"),
+                    "MPLCONFIGDIR": str(cache_dir / "matplotlib"),
+                }
+            )
+
+        python_bin_dir = str(self.python_executable.parent)
+        env["PATH"] = os.pathsep.join([python_bin_dir, env.get("PATH", "")])
         env["PERSISTENT_AGENT_TOKEN"] = self.token
+        env.setdefault("PYTHONUNBUFFERED", "1")
+        env.setdefault("WANDB_DISABLED", "1")
+        env.setdefault("TQDM_DISABLE", "1")
+        env.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+        env.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+        env.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
+
+        for gpu_var in ("CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER"):
+            host_value = os.environ.get(gpu_var)
+            configured_value = self.extra_env.get(gpu_var)
+            if host_value is not None and configured_value is not None and configured_value != host_value:
+                raise ValueError(
+                    f"local_env cannot override launcher-assigned {gpu_var}: "
+                    f"configured {configured_value!r}, assigned {host_value!r}"
+                )
+        env.update(self.extra_env)
+        for gpu_var in ("CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER"):
+            if gpu_var in os.environ:
+                env[gpu_var] = os.environ[gpu_var]
+
         cmd = [
-            sys.executable,
+            str(self.python_executable),
             str(_DAEMON_SCRIPT),
             "--workspace",
             str(self.working_dir),
@@ -292,3 +381,25 @@ class LocalDaemonExecutor(_ManagedDaemonBase):
             str(self.port),
         ]
         return cmd, env
+
+
+class LocalCondaExecutor(LocalDaemonExecutor):
+    """Runs the workspace daemon with a node-local conda interpreter and no container."""
+
+    def __init__(
+        self,
+        *,
+        working_dir: Path,
+        public_data_dir: Path,
+        python_executable: str | Path,
+        extra_env: Mapping[str, str] | None = None,
+        startup_timeout_s: float = 60.0,
+    ) -> None:
+        super().__init__(
+            working_dir=working_dir,
+            startup_timeout_s=startup_timeout_s,
+            python_executable=python_executable,
+            public_data_dir=public_data_dir,
+            extra_env=extra_env,
+            isolate_home=True,
+        )

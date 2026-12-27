@@ -59,7 +59,7 @@ def build_agent_tools(
             "function": {
                 "name": "bash",
                 "description": (
-                    "Run a non-interactive bash command in /workspace (for data inspection, git, "
+                    "Run a non-interactive bash command in the session workspace (for data inspection, git, "
                     "quick unit/smoke tests, and short debug runs). Do NOT run full training here; "
                     f"timeout_s defaults to {int(default_bash_timeout_s)}s and is capped at "
                     f"{int(max_debug_bash_timeout_s)}s."
@@ -69,7 +69,7 @@ def build_agent_tools(
                     "properties": {
                         "command": {
                             "type": "string",
-                            "description": "The bash command to execute in /workspace.",
+                            "description": "The bash command to execute in the session workspace.",
                         },
                         "timeout_s": {
                             "type": "integer",
@@ -84,11 +84,11 @@ def build_agent_tools(
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "Read a text file in /workspace with line numbers (default up to 250 lines).",
+                "description": "Read a text file in the session workspace with line numbers (default up to 250 lines).",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path": {"type": "string", "description": "Relative path inside /workspace."},
+                        "path": {"type": "string", "description": "Relative path inside the session workspace."},
                         "start_line": {"type": "integer", "description": "1-indexed start line (default 1)."},
                         "end_line": {"type": "integer", "description": "1-indexed inclusive end line."},
                     },
@@ -100,11 +100,11 @@ def build_agent_tools(
             "type": "function",
             "function": {
                 "name": "edit_file",
-                "description": "Replace one exact, unique substring in an existing file under /workspace.",
+                "description": "Replace one exact, unique substring in an existing file under the session workspace.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path": {"type": "string", "description": "Relative path inside /workspace."},
+                        "path": {"type": "string", "description": "Relative path inside the session workspace."},
                         "old_str": {
                             "type": "string",
                             "description": "Exact substring to replace (must occur exactly once in the file).",
@@ -119,11 +119,11 @@ def build_agent_tools(
             "type": "function",
             "function": {
                 "name": "write_file",
-                "description": "Create or overwrite a text file under /workspace (e.g., scripts or notes.md).",
+                "description": "Create or overwrite a text file under the session workspace (e.g., scripts or notes.md).",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path": {"type": "string", "description": "Relative path inside /workspace."},
+                        "path": {"type": "string", "description": "Relative path inside the session workspace."},
                         "content": {"type": "string", "description": "Full file content."},
                     },
                     "required": ["path", "content"],
@@ -173,11 +173,11 @@ def build_agent_tools(
                 "type": "function",
                 "function": {
                     "name": "read_image",
-                    "description": "Inspect a PNG/JPEG/WEBP image saved in /workspace (e.g. EDA plots or error charts).",
+                    "description": "Inspect a PNG/JPEG/WEBP image saved in the session workspace (e.g. EDA plots or error charts).",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "path": {"type": "string", "description": "Relative image path inside /workspace."},
+                            "path": {"type": "string", "description": "Relative image path inside the session workspace."},
                         },
                         "required": ["path"],
                     },
@@ -192,7 +192,7 @@ ANALYSIS_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "read_file",
-            "description": "Read a file inside /workspace with line numbers (read-only).",
+            "description": "Read a file inside the session workspace with line numbers (read-only).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -208,7 +208,7 @@ ANALYSIS_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "list_files",
-            "description": "List files inside /workspace (read-only).",
+            "description": "List files inside the session workspace (read-only).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -223,7 +223,7 @@ ANALYSIS_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "grep_files",
-            "description": "Search text/regex across code files in /workspace (read-only).",
+            "description": "Search text/regex across code files in the session workspace (read-only).",
             "parameters": {
                 "type": "object",
                 "properties": {

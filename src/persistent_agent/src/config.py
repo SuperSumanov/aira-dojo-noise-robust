@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -56,9 +57,17 @@ class SessionConfig:
         )
     )
     warmup_dir: str | None = None
+    public_data_dir: str | None = None
     output_dir: str = "outputs/persistent_agent/run"
 
-    # Container runtime
+    # Execution runtime: "singularity" (container) or "local_conda" (bare node).
+    runtime_backend: str = "singularity"
+    local_python: str = field(
+        default_factory=lambda: _env_or_dotenv("PERSISTENT_AGENT_LOCAL_PYTHON", sys.executable)
+    )
+    local_env: dict[str, str] = field(default_factory=dict)
+
+    # Singularity container runtime
     superimage_dir: str = field(
         default_factory=lambda: _env_or_dotenv(
             "SUPERIMAGE_DIR",
@@ -74,6 +83,17 @@ class SessionConfig:
             "NLTK_DATA": "/root/.nltk_data",
         }
     )
+
+    # Grading: "local" (trusted host process) or "remote" (HTTP grader service).
+    grader_backend: str = "local"
+    grader_url: str = field(
+        default_factory=lambda: _env_or_dotenv("PERSISTENT_AGENT_GRADER_URL", "")
+    )
+    grader_api_key: str = field(
+        default_factory=lambda: _env_or_dotenv("PERSISTENT_AGENT_GRADER_KEY", "")
+    )
+    grader_timeout_s: float = 900.0
+    grader_max_submission_bytes: int = 512 * 1024 * 1024
 
     # Agent time and token hyperparameters
     # Effective edit budgets deduct vLLM queueing + inference latency; edit_wall_timeout_s is a wall-clock safety cap.

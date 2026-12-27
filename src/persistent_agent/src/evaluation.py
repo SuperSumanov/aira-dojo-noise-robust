@@ -6,7 +6,7 @@ import json
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from mlebench.grade import validate_submission
 from mlebench.registry import registry
@@ -30,6 +30,38 @@ class GradeResult:
     warmup_score: float | None
     warmup_feedback: dict[str, Any]
     report: dict[str, Any]
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> "GradeResult":
+        return cls(
+            valid_submission=bool(payload.get("valid_submission", False)),
+            test_score=(
+                float(payload["test_score"])
+                if payload.get("test_score") is not None
+                else None
+            ),
+            warmup_score=(
+                float(payload["warmup_score"])
+                if payload.get("warmup_score") is not None
+                else None
+            ),
+            warmup_feedback=dict(payload.get("warmup_feedback") or {}),
+            report=dict(payload.get("report") or {}),
+        )
+
+
+class GraderProtocol(Protocol):
+    task_description: str
+    lower_is_better: bool
+    public_data_dir: Path | None
+
+    def grade(
+        self,
+        *,
+        submission_path: Path,
+        results_output_dir: Path,
+        exec_ok: bool,
+    ) -> GradeResult: ...
 
 
 @dataclass
@@ -61,6 +93,8 @@ class HostGrader:
             self.warmup_grader = None
             self.public_data_dir = Path(self.competition.public_dir).resolve()
 
+        self.warmup_enabled = self.warmup_grader is not None
+        self.metric = str(self.competition.grader.name)
         desc_path = self.public_data_dir / "description.md"
         self.task_description = desc_path.read_text(encoding="utf-8")
 

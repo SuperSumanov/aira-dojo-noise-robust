@@ -249,3 +249,266 @@ diff --git a/tests/test_singularity_jupyter_server.py b/tests/test_singularity_j
  def test_build_singularity_command_uses_foreground_exec_and_explicit_binds(
      tmp_path: Path,
  ) -> None:
+diff --git a/src/persistent_agent/src/executor/singularity.py b/src/persistent_agent/src/executor/singularity.py
+--- a/src/persistent_agent/src/executor/singularity.py
++++ b/src/persistent_agent/src/executor/singularity.py
+@@ -16,2 +16,2 @@
+-from collections.abc import Mapping, Sequence
++from collections.abc import Callable, Mapping, Sequence
+ from pathlib import Path
+@@ -28,6 +28,112 @@
+     "SINGULARITY_OVERLAY",
+     "SINGULARITY_WORKDIR",
+ }
++_NVIDIA_OPENCL_ICD = Path("/etc/OpenCL/vendors/nvidia.icd")
++_CONTAINER_NVIDIA_OPENCL_ICD = Path("/etc/OpenCL/vendors/nvidia.icd")
++_CONTAINER_NVIDIA_NVVM = Path("/usr/local/nvidia/lib64/libnvidia-nvvm.so.4")
++
++
++def _find_ldconfig_library(
++    soname: str,
++    *,
++    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
++) -> Path | None:
++    ldconfig = shutil.which("ldconfig")
++    if ldconfig is None:
++        return None
++    try:
++        result = run(
++            [ldconfig, "-p"],
++            check=False,
++            capture_output=True,
++            text=True,
++            timeout=10,
++        )
++    except (OSError, subprocess.SubprocessError):
++        return None
++    if result.returncode != 0:
++        return None
++    for line in result.stdout.splitlines():
++        name, separator, path = line.partition("=>")
++        if separator and name.strip().split(maxsplit=1)[0] == soname:
++            candidate = Path(path.strip())
++            try:
++                resolved = candidate.resolve(strict=True)
++            except OSError:
++                continue
++            if resolved.is_file():
++                return resolved
++    return None
++
++
++def _discover_nvidia_opencl_binds(
++    *,
++    icd_path: Path = _NVIDIA_OPENCL_ICD,
++    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
++) -> dict[Path, Path]:
++    """Find the host NVIDIA OpenCL files missing from legacy Singularity --nv."""
++    if not icd_path.is_file():
++        log.warning(
++            "NVIDIA OpenCL ICD was not found at %s; OpenCL workloads such as "
++            "LightGBM device='gpu' may be unavailable in the container",
++            icd_path,
++        )
++        return {}
++    try:
++        icd_entries = [
++            line.strip()
++            for line in icd_path.read_text(encoding="utf-8").splitlines()
++            if line.strip() and not line.lstrip().startswith("#")
++        ]
++    except OSError as error:
++        log.warning("Could not read NVIDIA OpenCL ICD %s: %s", icd_path, error)
++        return {}
++    if not any(
++        Path(entry).name.startswith("libnvidia-opencl.so") for entry in icd_entries
++    ):
++        log.warning(
++            "OpenCL ICD %s does not reference libnvidia-opencl; refusing to "
++            "inject it into the container",
++            icd_path,
++        )
++        return {}
++
++    nvvm = _find_ldconfig_library("libnvidia-nvvm.so.4", run=run)
++    if nvvm is None:
++        log.warning(
++            "libnvidia-nvvm.so.4 was not found through ldconfig; NVIDIA "
++            "OpenCL kernels may be discoverable but fail to compile"
++        )
++        return {}
++
++    log.info(
++        "Enabling NVIDIA OpenCL container support with ICD %s and NVVM %s",
++        icd_path,
++        nvvm,
++    )
++    return {
++        icd_path.resolve(): _CONTAINER_NVIDIA_OPENCL_ICD,
++        nvvm: _CONTAINER_NVIDIA_NVVM,
++    }
++
++
++def _merge_runtime_binds(
++    configured_binds: Mapping[Path, Path], runtime_binds: Mapping[Path, Path]
++) -> dict[Path, Path]:
++    merged = dict(configured_binds)
++    sources_by_destination = {
++        destination: source for source, destination in merged.items()
++    }
++    for source, destination in runtime_binds.items():
++        configured_source = sources_by_destination.get(destination)
++        if configured_source is not None and configured_source != source:
++            raise ValueError(
++                "Read-only Singularity bind target conflicts with an automatically "
++                f"managed NVIDIA OpenCL path: {destination}"
++            )
++        merged[source] = destination
++        sources_by_destination[destination] = source
++    return merged
+ 
+ 
+ def _find_free_port() -> int:
+@@ -204,3 +310,9 @@
+         self.read_only_overlays = [Path(p).expanduser().resolve() for p in read_only_overlays]
+-        self.read_only_binds = dict(read_only_binds or {})
++        configured_binds = {
++            Path(src).expanduser().resolve(): Path(dst)
++            for src, dst in (read_only_binds or {}).items()
++        }
++        self.read_only_binds = _merge_runtime_binds(
++            configured_binds, _discover_nvidia_opencl_binds()
++        )
+         self.extra_env = dict(extra_env or {})
+@@ -255,4 +367,3 @@
+         cmd.extend(["--bind", f"{_DAEMON_SCRIPT}:/opt/persistent_agent/daemon.py:ro"])
+-        for src, dst in self.read_only_binds.items():
+-            src_path = Path(src).expanduser().resolve()
++        for src_path, dst in self.read_only_binds.items():
+             if src_path.exists():
+diff --git a/src/persistent_agent/tests/test_singularity_opencl_runtime.py b/src/persistent_agent/tests/test_singularity_opencl_runtime.py
+new file mode 100644
+--- /dev/null
++++ b/src/persistent_agent/tests/test_singularity_opencl_runtime.py
+@@ -0,0 +1,121 @@
++"""Tests for automatic NVIDIA OpenCL runtime binds in the persistent Singularity executor."""
++
++from __future__ import annotations
++
++import subprocess
++from pathlib import Path
++
++import pytest
++
++from persistent_agent.src.executor import singularity as singularity_module
++from persistent_agent.src.executor.singularity import (
++    SingularityExecutor,
++    _discover_nvidia_opencl_binds,
++    _find_ldconfig_library,
++    _merge_runtime_binds,
++)
++
++
++def test_find_ldconfig_library_resolves_nvvm(
++    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
++) -> None:
++    library = tmp_path / "libnvidia-nvvm.so.610.43.02"
++    library.touch()
++    monkeypatch.setattr(
++        singularity_module.shutil,
++        "which",
++        lambda name: "/sbin/ldconfig" if name == "ldconfig" else None,
++    )
++
++    def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
++        return subprocess.CompletedProcess(
++            command,
++            0,
++            stdout=f"\tlibnvidia-nvvm.so.4 (libc6,x86-64) => {library}\n",
++            stderr="",
++        )
++
++    assert _find_ldconfig_library("libnvidia-nvvm.so.4", run=fake_run) == library
++
++
++def test_discover_nvidia_opencl_binds_is_version_independent(
++    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
++) -> None:
++    icd = tmp_path / "nvidia.icd"
++    icd.write_text("libnvidia-opencl.so.1\n", encoding="utf-8")
++    nvvm = tmp_path / "libnvidia-nvvm.so.999.1"
++    nvvm.touch()
++    monkeypatch.setattr(
++        singularity_module.shutil,
++        "which",
++        lambda name: "/sbin/ldconfig" if name == "ldconfig" else None,
++    )
++
++    def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
++        return subprocess.CompletedProcess(
++            command,
++            0,
++            stdout=f"libnvidia-nvvm.so.4 (libc6,x86-64) => {nvvm}\n",
++            stderr="",
++        )
++
++    assert _discover_nvidia_opencl_binds(icd_path=icd, run=fake_run) == {
++        icd.resolve(): Path("/etc/OpenCL/vendors/nvidia.icd"),
++        nvvm.resolve(): Path("/usr/local/nvidia/lib64/libnvidia-nvvm.so.4"),
++    }
++
++
++def test_runtime_opencl_bind_rejects_configured_target_conflict(tmp_path: Path) -> None:
++    configured = tmp_path / "configured"
++    automatic = tmp_path / "automatic"
++    configured.touch()
++    automatic.touch()
++    destination = Path("/etc/OpenCL/vendors/nvidia.icd")
++
++    with pytest.raises(ValueError, match="automatically managed NVIDIA OpenCL"):
++        _merge_runtime_binds(
++            {configured: destination},
++            {automatic: destination},
++        )
++
++
++def test_singularity_executor_injects_opencl_binds(
++    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
++) -> None:
++    public = tmp_path / "public"
++    public.mkdir()
++    image_dir = tmp_path / "images"
++    image_dir.mkdir()
++    (image_dir / "superimage.root.unit.sif").touch()
++    icd = tmp_path / "nvidia.icd"
++    icd.touch()
++    nvvm = tmp_path / "libnvidia-nvvm.so.4"
++    nvvm.touch()
++    monkeypatch.setattr(
++        singularity_module,
++        "_discover_nvidia_opencl_binds",
++        lambda: {
++            icd.resolve(): Path("/etc/OpenCL/vendors/nvidia.icd"),
++            nvvm.resolve(): Path("/usr/local/nvidia/lib64/libnvidia-nvvm.so.4"),
++        },
++    )
++    monkeypatch.setattr(
++        singularity_module.shutil,
++        "which",
++        lambda name: "/usr/bin/singularity" if name in {"singularity", "apptainer"} else None,
++    )
++
++    executor = SingularityExecutor(
++        working_dir=tmp_path / "work",
++        public_data_dir=public,
++        superimage_dir=image_dir,
++        superimage_version="unit",
++    )
++    try:
++        command, _ = executor._build_command_and_env()
++    finally:
++        executor.close()
++
++    rendered = " ".join(command)
++    assert f"{icd.resolve()}:/etc/OpenCL/vendors/nvidia.icd:ro" in rendered
++    assert f"{nvvm.resolve()}:/usr/local/nvidia/lib64/libnvidia-nvvm.so.4:ro" in rendered

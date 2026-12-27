@@ -19,8 +19,9 @@ def selected(tree, first, last):
     return out
 
 
-def suite(repo, wire=False, session_loop=False):
+def suite(repo, wire=False, session_loop=False, *, footer=False):
     pin.require(not (wire and session_loop),70)
+    pin.require(not footer or (footer is True and not wire and not session_loop), 70)
     trees = reviewed_trees(repo)
     labels = pin.inspect_contract(trees)
     session = trees["src/session.py"]
@@ -33,6 +34,12 @@ def suite(repo, wire=False, session_loop=False):
         methods.append(fn)
     edit = methods[0]
     pin.require((edit.lineno, edit.end_lineno) == (442, 582), 70)
+    if footer:
+        fn = pin.method(session, "_status_footer")
+        pin.require((fn.lineno, fn.end_lineno) == (375, 390) and not fn.decorator_list, 70)
+        pin.require({ast.unparse(n.func) for n in pin.nodes(fn, ast.Call)}
+                    == {"self._current_edit_budget_s", "_estimate_tokens", "int", "max"}, 71)
+        methods.append(fn)
     compact = copy.deepcopy(pin.method(session, "_maybe_compact"))
     # No command construction or execution. Supply both display-only variables in memory.
     omit = [s for s in compact.body if s.lineno in (339, 340)]
@@ -117,6 +124,8 @@ def bind(session, code, json_boundary):
                _SubmissionRequest=lambda **kw: Box(**dict({"tool_call_id": None}, **kw)))
     # Only pinned functions are compiled, with inert host interfaces.
     exec(code["functions"], env)
+    if "_status_footer" in env:
+        session._status_footer = env["_status_footer"].__get__(session)
     for key in ("_run_edit_window", "_current_edit_budget_s", "_trim_messages_for_hard_limit",
                 "_checkpoint", "_maybe_compact", "_update_best_episode"):
         setattr(session, key, env[key].__get__(session))

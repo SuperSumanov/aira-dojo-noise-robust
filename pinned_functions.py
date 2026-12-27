@@ -19,7 +19,8 @@ def selected(tree, first, last):
     return out
 
 
-def suite(repo, wire=False):
+def suite(repo, wire=False, session_loop=False):
+    pin.require(not (wire and session_loop),70)
     trees = reviewed_trees(repo)
     labels = pin.inspect_contract(trees)
     session = trees["src/session.py"]
@@ -46,6 +47,14 @@ def suite(repo, wire=False):
     )
     extra_calls = set()
     extra_attributes = set()
+    if session_loop:
+        loop = pin.method(session, "run")
+        pin.require((loop.lineno, loop.end_lineno) == (832,849)
+                    and not loop.decorator_list, 70)
+        # Only the reviewed loop. Its evaluation hook is always a fixture.
+        groups["functions"].append(loop)
+        groups["verdict"] = selected(session,715,715)
+        extra_attributes.update({"_run_edit_window", "_run_episode_evaluation"})
     if wire:
         # Pure value transformations only. The request path ends before the transport.
         for name, first, last in (("_split_thinking",52,58),
@@ -111,6 +120,8 @@ def bind(session, code, json_boundary):
     for key in ("_run_edit_window", "_current_edit_budget_s", "_trim_messages_for_hard_limit",
                 "_checkpoint", "_maybe_compact", "_update_best_episode"):
         setattr(session, key, env[key].__get__(session))
+    if "verdict" in code:
+        session.control_loop = env["run"].__get__(session)
     def part(name, **local):
         scope = {**env, **local}
         exec(code[name], scope)

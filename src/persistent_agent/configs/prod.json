@@ -1,0 +1,41 @@
+{
+  "superimage_version": "2026-07-macos-v1",
+  "cold_start_edit_timeout_s": 1800.0,
+  "episode_edit_timeout_s": 1200.0,
+  "edit_wall_timeout_s": 3600.0,
+  "default_bash_timeout_s": 120.0,
+  "max_debug_bash_timeout_s": 600.0,
+  "train_timeout_s": 7200.0,
+  "compact_trigger_tokens": 120000,
+  "compact_context_limit_tokens": 160000,
+  "turn_max_tokens": 16384,
+  "compact_max_tokens": 16384,
+  "max_tool_output_chars": 8000,
+  "max_turns_per_episode": 80,
+  "default_entry_command": "python solution.py",
+  "default_entry_file": "solution.py",
+  "default_submission_path": "submission.csv",
+  "max_episodes": 20,
+  "session_timeout_s": 86400.0,
+  "enable_vision": false,
+  "analysis_max_turns": 4,
+  "analysis_turn_max_tokens": 16384,
+  "agent_llm": {
+    "model": "qwen3.8-27b",
+    "tool_mode": "qwen_xml",
+    "reasoning_effort": "medium",
+    "preserve_thinking": true,
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "timeout_s": 1800.0
+  },
+  "analysis_llm": {
+    "model": "qwen3.8-27b",
+    "tool_mode": "qwen_xml",
+    "reasoning_effort": "medium",
+    "preserve_thinking": true,
+    "temperature": 0.3,
+    "top_p": 0.95,
+    "timeout_s": 1800.0
+  }
+}

@@ -42,7 +42,7 @@ class LLMConfig:
     preserve_thinking: bool = True
     temperature: float = 0.6
     top_p: float = 0.95
-    timeout_s: float = 600.0
+    timeout_s: float = 1800.0
     extra_body: dict[str, Any] = field(default_factory=dict)
 
 
@@ -51,10 +51,7 @@ class SessionConfig:
     # Task and data paths
     competition_id: str = "chaii-hindi-and-tamil-question-answering"
     mlebench_data_dir: str = field(
-        default_factory=lambda: _env_or_dotenv(
-            "MLE_BENCH_DATA_DIR",
-            "/research/d2/gds/zzchen2/mle_project/aira-dojo-noise-robust/data/mlebench",
-        )
+        default_factory=lambda: _env_or_dotenv("MLE_BENCH_DATA_DIR", "data/mlebench")
     )
     warmup_dir: str | None = None
     public_data_dir: str | None = None
@@ -69,10 +66,7 @@ class SessionConfig:
 
     # Singularity container runtime
     superimage_dir: str = field(
-        default_factory=lambda: _env_or_dotenv(
-            "SUPERIMAGE_DIR",
-            "/research/d2/gds/zzchen2/mle_project/aira-dojo-noise-robust/build/superimage",
-        )
+        default_factory=lambda: _env_or_dotenv("SUPERIMAGE_DIR", "build/superimage")
     )
     superimage_version: str = "2026-07-macos-v1"
     read_only_overlays: list[str] = field(default_factory=list)
@@ -105,8 +99,8 @@ class SessionConfig:
     train_timeout_s: float = 7200.0
     compact_trigger_tokens: int = 120_000
     compact_context_limit_tokens: int = 160_000
-    turn_max_tokens: int = 8_192
-    compact_max_tokens: int = 8_192
+    turn_max_tokens: int = 16_384
+    compact_max_tokens: int = 16_384
     max_tool_output_chars: int = 8_000
     max_turns_per_episode: int = 80
 
@@ -122,7 +116,7 @@ class SessionConfig:
 
     # Read-only base-model analysis agent
     analysis_max_turns: int = 4
-    analysis_turn_max_tokens: int = 4_096
+    analysis_turn_max_tokens: int = 16_384
 
     # Models (agent_llm can be a policy/LoRA; analysis_llm stays on the base model)
     agent_llm: LLMConfig = field(default_factory=LLMConfig)

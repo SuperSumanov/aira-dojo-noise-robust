@@ -378,7 +378,7 @@ ssh -NT \
 
 ## 6. 在 proj55 启动 Session
 
-确保 `data/` 中只保留 public 数据后，在 proj55 执行：
+所有运行统一使用 [prod.json](../../configs/prod.json) 作为基准生产参数（默认值见 [operations_and_tuning.md](operations_and_tuning.md)）。确保 `data/` 中只保留 public 数据后，在 proj55 执行：
 
 ```bash
 cd /data/home/zjchen/aira-dojo-noise-robust
@@ -397,6 +397,7 @@ export TOKENIZERS_PARALLELISM=false
 TASK=chaii-hindi-and-tamil-question-answering
 PYTHONPATH=src /home/zjchen/miniconda3/envs/aira-dojo/bin/python \
   -m persistent_agent.src.run_session \
+  --config src/persistent_agent/configs/prod.json \
   --runtime-backend local_conda \
   --local-python /home/zjchen/miniconda3/envs/aira-dojo/bin/python \
   --grader-backend remote \
@@ -405,20 +406,12 @@ PYTHONPATH=src /home/zjchen/miniconda3/envs/aira-dojo/bin/python \
   --mlebench-data-dir "$PWD/data/mlebench" \
   --warmup-dir "$PWD/data/mlebench_warmup/${TASK}/v1" \
   --output-dir "outputs/persistent_agent/proj55_${TASK}_run1" \
-  --log-file "logs/persistent_agent_proj55_${TASK}_run1.log" \
-  --reasoning-effort medium \
-  --compact-trigger-tokens 80000 \
-  --compact-context-limit-tokens 120000 \
-  --cold-start-edit-timeout 1800 \
-  --episode-edit-timeout 1200 \
-  --max-debug-bash-timeout 600 \
-  --train-timeout 7200 \
-  --analysis-max-turns 4 \
-  --max-episodes 20
+  --log-file "logs/persistent_agent_proj55_${TASK}_run1.log"
 ```
 
 说明：
 
+- 上述命令直接使用 `prod.json` 的统一默认参数（`compact_trigger=120000`、`compact_limit=160000`、`reasoning_effort=medium`、`cold_start=1800s`、`edit=1200s`、`train=7200s`、`max_episodes=20`）。如果 proj54 上 vLLM 的 `--max-model-len` 低于 160K（例如 130K 或更小），按需在 CLI 末尾显式覆盖 `--compact-trigger-tokens` 和 `--compact-context-limit-tokens`（硬上限留至少 8K–10K 余量）。
 - 建议每个 session 显式设置 `CUDA_VISIBLE_DEVICES`（单卡填 `0`，多卡填 `0,1` 等）以及
   `OMP/MKL/OPENBLAS_NUM_THREADS`；persistent agent 会保留这些变量，并在 prompt 中约束 Agent
   不要修改它们。
@@ -430,6 +423,7 @@ PYTHONPATH=src /home/zjchen/miniconda3/envs/aira-dojo/bin/python \
 ```bash
 PYTHONPATH=src /home/zjchen/miniconda3/envs/aira-dojo/bin/python \
   -m persistent_agent.src.run_session \
+  --config src/persistent_agent/configs/prod.json \
   --runtime-backend local_conda \
   --local-python /home/zjchen/miniconda3/envs/aira-dojo/bin/python \
   --grader-backend remote \
@@ -438,19 +432,21 @@ PYTHONPATH=src /home/zjchen/miniconda3/envs/aira-dojo/bin/python \
   --mlebench-data-dir "$PWD/data/mlebench" \
   --warmup-dir "$PWD/data/mlebench_warmup/chaii-hindi-and-tamil-question-answering/v1" \
   --output-dir outputs/persistent_agent/proj55_chaii-hindi-and-tamil-question-answering_run1 \
+  --log-file logs/persistent_agent_proj55_chaii-hindi-and-tamil-question-answering_run1.log \
   --resume --max-episodes 30
 ```
 
 ### 6.1 多路并行
 
-proj55 有 4 张 2080 Ti，可按 GPU 分配：
+proj55 有 4 张 2080 Ti，可按 GPU 分配并错峰启动：
 
 ```bash
 for GPU in 0 1 2 3; do
   CUDA_VISIBLE_DEVICES=$GPU OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 \
-    TOKENIZERS_PARALLELISM=false \
+    OPENBLAS_NUM_THREADS=4 TOKENIZERS_PARALLELISM=false \
     PYTHONPATH=src /home/zjchen/miniconda3/envs/aira-dojo/bin/python \
     -m persistent_agent.src.run_session \
+    --config src/persistent_agent/configs/prod.json \
     --runtime-backend local_conda \
     --local-python /home/zjchen/miniconda3/envs/aira-dojo/bin/python \
     --grader-backend remote \
@@ -460,6 +456,7 @@ for GPU in 0 1 2 3; do
     --warmup-dir "$PWD/data/mlebench_warmup/chaii-hindi-and-tamil-question-answering/v1" \
     --output-dir "outputs/persistent_agent/proj55_chaii_${GPU}" \
     --log-file "logs/persistent_agent_proj55_chaii_${GPU}.log" &
+  sleep 30
 done
 wait
 ```

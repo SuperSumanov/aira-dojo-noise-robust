@@ -1,110 +1,100 @@
 # Persistent Workspace Agent 操作、调参指南与多路并行方案
 
-本文整理日常运行命令、超参数调优经验、监控排障方法，以及在 Slurm 集群或裸机上并行跑 **4–8 个 Agent Session** 的实操方案。
+所有生产运行统一以 [prod.json](../../configs/prod.json) 为基准配置（与 `src/persistent_agent/src/config.py` 默认值完全一致），启动命令只传任务路径、输出目录和日志路径；需要按集群规模或 vLLM 显存微调时，再通过 CLI 显式覆盖个别字段。
 
 ---
 
-## 1. 单路启动与续跑
+## 1. 统一生产配置与单路启动
 
-### 1.1 在已有 Slurm `salloc` 上启动（推荐）
+### 1.1 标准启动（在已有 Slurm `salloc` 上）
 
 ```bash
-srun --jobid=43593 --ntasks=1 --cpus-per-task=6 --gres=gpu:1 bash -c '
+JOB_ID=43593
+srun --jobid="${JOB_ID}" --ntasks=1 --cpus-per-task=6 --gres=gpu:1 bash -c '
+export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 TOKENIZERS_PARALLELISM=false
 PYTHONPATH=src /research/d2/gds/zzchen2/anaconda/envs/aira-dojo/bin/python -m persistent_agent.src.run_session \
+  --config src/persistent_agent/configs/prod.json \
+  --competition-id chaii-hindi-and-tamil-question-answering \
+  --warmup-dir data/mlebench_warmup/chaii-hindi-and-tamil-question-answering/v1 \
+  --output-dir outputs/persistent_agent/chaii_run1 \
+  --log-file logs/persistent_agent_chaii_run1.log
+'
+```
+
+### 1.2 跨机器 / 跨显卡断点续跑
+
+指向同一个 `--output-dir` 并加上 `--resume` 即可（可换任意显卡型号，如 3090 / 4090 / H200）：
+
+```bash
+... \
+  --config src/persistent_agent/configs/prod.json \
   --competition-id chaii-hindi-and-tamil-question-answering \
   --warmup-dir data/mlebench_warmup/chaii-hindi-and-tamil-question-answering/v1 \
   --output-dir outputs/persistent_agent/chaii_run1 \
   --log-file logs/persistent_agent_chaii_run1.log \
-  --superimage-version 2026-07-macos-v1 \
-  --reasoning-effort medium \
-  --compact-trigger-tokens 120000 \
-  --compact-context-limit-tokens 160000 \
-  --cold-start-edit-timeout 1800 \
-  --episode-edit-timeout 1200 \
-  --max-debug-bash-timeout 600 \
-  --train-timeout 7200 \
-  --analysis-max-turns 4 \
-  --max-episodes 20
-'
+  --resume
 ```
 
-### 1.2 跨机器 / 跨显卡续跑
-
-只需指向同一个 `--output-dir` 并加上 `--resume`（可顺手调大 `--max-episodes` 或换新节点/新显卡型号）：
-
-```bash
-... --output-dir outputs/persistent_agent/chaii_run1 --max-episodes 30 --resume
-```
-
-- 续跑会自动加载 `session_state.json` 和已有 `work/`（代码、`.git` 历史、`.home/.cache` 缓存的预训练权重全部保留）。
-- 若换了显卡型号（如 3090 → 4090 / H200），宿主会自动在对话末尾注入一行新硬件提示。
-
-### 1.3 使用 JSON 配置文件启动
-
-所有参数都支持先写进 JSON（格式见任意已运行目录的 `config.json`），再用 `--config my_run.json` 启动，CLI 参数会覆盖 JSON 中的同名字段。
+- 续跑从 `<output_dir>/session_state.json` 恢复游标、对话上下文和累计计时，并复用已有 `work/`（代码、`.git` 历史、`.home/.cache` 缓存的模型权重全部保留）。
+- 若检测到显卡/硬件变化，宿主自动在上下文末尾追加一行硬件变更提示。
 
 ---
 
-## 2. 超参数说明与调参经验
+## 2. 生产参数说明与按场景覆盖建议
 
-| 参数（CLI / `SessionConfig`） | 默认值 | 含义与实测调参经验 |
+下表默认值即 [prod.json](../../configs/prod.json) 中的统一生产参数：
+
+| 参数（`prod.json` / CLI） | 生产默认值 | 含义与按需覆盖建议 |
 | --- | --- | --- |
-| `--compact-trigger-tokens` | `120000` | 触发 Compact 的真实 `prompt_tokens` 阈值。**共享 130K vLLM 时建议压到 `60000–80000`**；独占 160K vLLM 时用默认 `120000`；多路并行（4–8 路）共享同一 vLLM 时建议 `48000–64000` 以减轻 KV cache 换出抖动。 |
-| `--compact-context-limit-tokens` | `160000` | Compact 硬上限（`prompt + completion <= limit`）。必须严格小于 vLLM 启动时的 `--max-model-len`（留至少 8K–10K 余量，如 130K 服务设 `120000`）。 |
-| `--turn-max-tokens` | `8192` | 普通工具轮单次生成上限（含 `<think>`）。不建议设太大（>12K），否则单轮过度思考会拖慢迭代并迅速顶爆上下文。 |
-| `--compact-max-tokens` | `8192` | Compact 摘要生成上限（含思考），通常实际可见摘要在 1K–2K tokens，压缩后新 segment 约 5K–6K tokens。 |
-| `--reasoning-effort` | `medium` | 推理强度。`chaii` 实测 `medium` + `preserve_thinking=True` 命中 prefix cache 后，连续工具轮响应可低至 `4–5s`；若做复杂架构改动可试 `high`，但注意控制单轮耗时。 |
-| `--cold-start-edit-timeout` | `1800` | Episode 1 冷启动有效编辑预算（秒，**已扣除 vLLM 等待时间**）。30 分钟足够探索数据、搭建模块化代码并做 1-batch 冒烟测试。 |
-| `--episode-edit-timeout` | `1200` | Episode 2+ 常规有效编辑预算（秒，已扣除 vLLM 等待时间）。20 分钟适合修改代码、跑小规模验证并主动提交。 |
-| `--edit-wall-timeout` | `3600` | 单次编辑窗墙钟兜底上限（含 vLLM 排队）。共享 vLLM 极度拥堵时可放宽到 `5400`。 |
-| `--max-debug-bash-timeout` | `600` | 编辑窗单次 `bash` 超时硬上限（10 分钟）。足以应付偶发的前台大文件检查/下载，同时阻止 Agent 在编辑窗里偷跑 1 小时完整训练。 |
-| `--train-timeout` | `7200` | 宿主接管执行 `submit_and_evaluate` 的训练上限（2 小时）。`chaii` 等多折 Transformer 任务通常 30–70 分钟跑完，2 小时足够大模型 5-fold 训练。 |
-| `--analysis-max-turns` | `4` | 只读底模 Analysis Agent 最大轮数。内联 `solution.py` 和 `git diff` 后，单文件通常 1 轮（~20s）即可审完；多文件项目设 `4–6` 轮足够。 |
-| `--superimage-version` | `2026-07-macos-v1` | 3090/A100/H200 等非 Blackwell 节点用 `2026-07-macos-v1`；Blackwell 节点切 `2026-10-blackwell-v1`。 |
-| `--enable-vision` / `--no-vision` | 默认关闭 | vLLM 若以 `image=0` 启动必须保持关闭；开启多模态图像输入后再加 `--enable-vision` 激活 `read_image`。 |
+| `max_episodes` / `--max-episodes` | `20` | 单个 session 累计最多完成的提交周期数（1 episode = 编辑窗 → 宿主训练 + Warmup 评测 + 只读 Analysis）。与 `session_timeout_s`（24h）先到者触发退出；若已跑满 20 轮还想 `--resume` 继续，需同时调大 `--max-episodes`（或 `--session-timeout`）。 |
+| `session_timeout_s` / `--session-timeout` | `86400` (24h) | 单个 session 累计总墙钟上限。 |
+| `compact_trigger_tokens` / `--compact-trigger-tokens` | `120000` | 触发 Compact 的真实 `prompt_tokens` 阈值。若 vLLM 上限为 130K 或 24 路并发共享同一 vLLM，建议 CLI 覆盖为 `80000`–`96000` 以保住 prefix cache 命中率。 |
+| `compact_context_limit_tokens` / `--compact-context-limit-tokens` | `160000` | Compact 轮次的上下文硬上限（`prompt + completion <= limit`）。必须低于 vLLM `--max-model-len` 至少 8K–10K（如 130K 服务覆盖为 `120000`）。 |
+| `turn_max_tokens` / `--turn-max-tokens` | `16384` | 普通工具轮单次生成上限（含 `<think>`）。 |
+| `compact_max_tokens` / `--compact-max-tokens` | `16384` | Compact 摘要单次生成上限（含 `<think>`）。 |
+| `analysis_turn_max_tokens` | `16384` | 只读 Analysis Agent 单轮生成上限（含 `<think>`）；`agent_llm`/`analysis_llm` HTTP 超时均为 `1800s`。 |
+| `reasoning_effort` / `--reasoning-effort` | `medium` | 推理强度；配合 `preserve_thinking=true` 保留同 segment 内的 `<think>` 以命中 vLLM prefix cache。 |
+| `cold_start_edit_timeout_s` / `--cold-start-edit-timeout` | `1800` (30m) | Episode 1 冷启动有效编辑预算（**已扣除 vLLM 排队与推理耗时**）。 |
+| `episode_edit_timeout_s` / `--episode-edit-timeout` | `1200` (20m) | Episode 2+ 常规有效编辑预算（**已扣除 vLLM 排队与推理耗时**）。 |
+| `edit_wall_timeout_s` / `--edit-wall-timeout` | `3600` (60m) | 单次编辑窗墙钟兜底上限（含 vLLM 排队）。 |
+| `default_bash_timeout_s` / `--default-bash-timeout` | `120` (2m) | 模型调用 `bash` 且未显式传 `timeout_s` 时的默认超时。 |
+| `max_debug_bash_timeout_s` / `--max-debug-bash-timeout` | `600` (10m) | 编辑窗内单次 `bash` 超时硬上限。 |
+| `train_timeout_s` / `--train-timeout` | `7200` (2h) | 宿主接管执行 `submit_and_evaluate` 完整训练的超时上限。 |
+| `analysis_max_turns` / `--analysis-max-turns` | `4` | 只读底模 Analysis Agent 最大轮数（已内联 `solution.py` 和 `git diff`，单文件通常 1 轮审完）。 |
+| `superimage_version` / `--superimage-version` | `2026-07-macos-v1` | 非 Blackwell 节点（3090/A100/H200）用默认值；Blackwell 节点覆盖为 `2026-10-blackwell-v1`。 |
+| `enable_vision` / `--enable-vision` | `false` | 当前 vLLM 以 `image=0` 启动时保持 `false`；服务端开启图像输入后再传 `--enable-vision`。 |
 
 ---
 
-## 3. 并行跑 4–8 个 Agent Session 的实操方案
+## 3. 并行跑 4–8 个（或更多）Agent Session
 
-`persistent_agent` 在设计上已经把每路运行的所有共享冲突点隔离开：
-- **端口自动隔离**：每个 `SingularityExecutor` 调用 `_find_free_port()` 拿空闲临时端口，同机跑 8 个容器不会撞端口。
-- **工作区与缓存隔离**：只要每路传不同的 `--output-dir` 和 `--log-file`，各自的 `work/`、`.git`、`.home/.cache`、`session_state.json`、`episodes.jsonl` 完全独立。
-- **GPU 隔离**：每路独立绑定 1 张 GPU（通过 Slurm `--gres=gpu:1` 或 `CUDA_VISIBLE_DEVICES`）。
+`persistent_agent` 每路自动隔离端口（`_find_free_port()`）、工作区（`work/`）、模型缓存（`work/.home/.cache`）和日志，所有并行方案直接复用同一份 `prod.json`。
 
-### 3.1 方案 A：单次多卡 Slurm `salloc` 内并行（4 卡或 8 卡，最省事）
-
-假设已申请到一个 4 卡或 8 卡 allocation（例如 `JOB_ID=43593`，或在多卡节点上 `salloc -N 1 --gres=gpu:8 --cpus-per-task=48 -t 24:00:00`）：
+### 3.1 方案 A：单次多卡 Slurm `salloc` 内并行（4 卡 / 8 卡）
 
 ```bash
 JOB_ID=43593
 EXP="chaii_p8_$(date +%m%d_%H%M)"
-NUM_RUNS=4   # 4 或 8，不超过该 allocation 的总 GPU 数
+NUM_RUNS=4   # 4 或 8，不超过该 allocation 的 GPU 总数
 
 for i in $(seq 0 $((NUM_RUNS - 1))); do
-  srun --jobid="${JOB_ID}" --ntasks=1 --cpus-per-task=4 --gres=gpu:1 --exclusive bash -c "
+  srun --jobid="${JOB_ID}" --ntasks=1 --cpus-per-task=4 --gres=gpu:1 bash -c "
     export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 TOKENIZERS_PARALLELISM=false
     PYTHONPATH=src /research/d2/gds/zzchen2/anaconda/envs/aira-dojo/bin/python -m persistent_agent.src.run_session \
+      --config src/persistent_agent/configs/prod.json \
       --competition-id chaii-hindi-and-tamil-question-answering \
       --warmup-dir data/mlebench_warmup/chaii-hindi-and-tamil-question-answering/v1 \
       --output-dir outputs/persistent_agent/${EXP}/run_${i} \
-      --log-file logs/persistent_agent_${EXP}_run_${i}.log \
-      --superimage-version 2026-07-macos-v1 \
-      --reasoning-effort medium \
-      --compact-trigger-tokens 64000 \
-      --compact-context-limit-tokens 120000 \
-      --train-timeout 7200 \
-      --max-episodes 20
+      --log-file logs/persistent_agent_${EXP}_run_${i}.log
   " &
+  sleep 30   # 错峰启动，避免所有 session 在 t=0 同时冷启动砸向 vLLM
 done
 wait
 ```
 
-> 说明：老版本 Slurm 若不支持 `--exclusive` 在单节点多 step 共享，去掉 `--exclusive` 即可，Slurm 的 `--gres=gpu:1` 会自动给每个 step 分配不同的 `CUDA_VISIBLE_DEVICES`。
+### 3.2 方案 B：提交 `sbatch` 数组作业（跨节点 4–24 路）
 
-### 3.2 方案 B：提交 4–8 个独立 `sbatch` 作业（跨节点自动调度）
-
-当单台机器凑不齐 8 张卡，或者希望每路独立排队/重跑时，直接用 `sbatch` 数组作业（前提是 vLLM 地址是跨节点可达的 IP:port，而不是仅绑定单机 `127.0.0.1`）：
+前提是 vLLM 服务监听跨节点可达的 IP:port：
 
 ```bash
 #SBATCH --array=0-7
@@ -113,8 +103,10 @@ wait
 #SBATCH --time=24:00:00
 #SBATCH --output=logs/slurm_pa_%A_%a.out
 
+sleep $((SLURM_ARRAY_TASK_ID * 30))   # 错峰启动
 export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 TOKENIZERS_PARALLELISM=false
 PYTHONPATH=src /research/d2/gds/zzchen2/anaconda/envs/aira-dojo/bin/python -m persistent_agent.src.run_session \
+  --config src/persistent_agent/configs/prod.json \
   --competition-id chaii-hindi-and-tamil-question-answering \
   --warmup-dir data/mlebench_warmup/chaii-hindi-and-tamil-question-answering/v1 \
   --output-dir "outputs/persistent_agent/chaii_arr_${SLURM_ARRAY_JOB_ID}/run_${SLURM_ARRAY_TASK_ID}" \
@@ -125,33 +117,32 @@ PYTHONPATH=src /research/d2/gds/zzchen2/anaconda/envs/aira-dojo/bin/python -m pe
 
 ### 3.3 方案 C：无 Slurm 的多卡裸机（有 Singularity）
 
-直接在宿主机按卡号起后台进程即可：
-
 ```bash
 EXP="chaii_local_$(date +%m%d_%H%M)"
 for gpu in 0 1 2 3; do
-  CUDA_VISIBLE_DEVICES=${gpu} OMP_NUM_THREADS=4 TOKENIZERS_PARALLELISM=false \
+  CUDA_VISIBLE_DEVICES=${gpu} OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 TOKENIZERS_PARALLELISM=false \
   PYTHONPATH=src /research/d2/gds/zzchen2/anaconda/envs/aira-dojo/bin/python -m persistent_agent.src.run_session \
+    --config src/persistent_agent/configs/prod.json \
     --competition-id chaii-hindi-and-tamil-question-answering \
     --warmup-dir data/mlebench_warmup/chaii-hindi-and-tamil-question-answering/v1 \
     --output-dir "outputs/persistent_agent/${EXP}/run_${gpu}" \
     --log-file "logs/persistent_agent_${EXP}_run_${gpu}.log" \
     > /dev/null 2>&1 &
+  sleep 30
 done
 ```
 
-### 3.4 4–8 路并行的 4 个注意事项
+### 3.4 多路并行注意事项
 
-1. **vLLM 并发与 KV Cache**：8 路并行时可能同时有 8 个长上下文请求命中 vLLM，建议 vLLM 开启 `--enable-prefix-caching`、使用 `fp8` KV cache、`--max-num-seqs >= 16`；若单卡/双卡 vLLM 显存紧张，把 `--compact-trigger-tokens` 降到 `48000–64000`，避免 KV cache 反复抢占换出。
-2. **CPU 线程隔离**：务必给每路设 `OMP_NUM_THREADS=4`、`MKL_NUM_THREADS=4`、`TOKENIZERS_PARALLELISM=false`，避免 8 个 PyTorch DataLoader 抢光宿主机 CPU 拖慢数据加载。
-3. **磁盘配额**：每路独立在 `work/.home/.cache/huggingface` 缓存下载的模型权重（单路约 2–6GB），8 路并行需预留 ~40–50GB 磁盘空间。
-4. **独立任务混跑**：也可以 8 张卡分别跑 4 个不同 MLEBench 任务 × 2 个种子，只要按 `run_<i>` 替换 `--competition-id` 和 `--warmup-dir` 即可。
+1. **vLLM KV Cache 与并发**：建议开启 `--enable-prefix-caching` 和 `fp8` KV cache。若 24 路共享一个 10×160K 容量的 vLLM 服务，盯住 vLLM 日志里的 `GPU KV cache usage`（长期 >85%）、`Prefix cache hit rate`（跌到 <40%）和 `Preemptions`（持续 >0），出现抖动时把 `--compact-trigger-tokens` 覆盖到 `80000–96000`。
+2. **CPU 线程隔离**：每路设置 `OMP_NUM_THREADS=4`、`MKL_NUM_THREADS=4`、`TOKENIZERS_PARALLELISM=false`，避免多路 PyTorch DataLoader 互相抢占 CPU。
+3. **磁盘配额**：每路独立在 `work/.home/.cache/huggingface` 缓存模型权重（约 2–6GB/路），按并发路数预留磁盘空间。
 
 ---
 
-## 4. 实时监控与排障命令
+## 4. 实时监控与排障
 
-### 4.1 一键汇总多路并行进度与最佳分数
+### 4.1 一键汇总所有并行 Session 进度
 
 ```bash
 python3 - << 'EOF'
@@ -176,8 +167,8 @@ EOF
 
 ### 4.2 常见问题速查
 
-- **vLLM 报 400 `At most 0 image(s)`**：当前 vLLM 以纯文本模式启动，去掉 `--enable-vision` 即可（默认已关闭）。
-- **vLLM 报 400 `"auto" tool choice requires --enable-auto-tool-choice`**：确认 `LLMConfig.tool_mode` 为 `"qwen_xml"`（默认），不要切到 `"native"` 除非 vLLM 启动时加了 parser 参数。
-- **本地请求返回 Squid 代理 HTML 错误页**：`client.py` 和 `llm_client.py` 已对 `127.0.0.1`/`localhost` 自动绕过代理；若用内网 IP 访问跨节点 vLLM，请把该 IP 加入 `no_proxy`。
-- **Slurm 取消任务后短时间内 `step creation temporarily disabled`**：等待几十秒让 Slurm 回收已取消 step 即可自动恢复。
-- **查看某轮实际执行的精确源码**：直接执行 `git -C <output_dir>/work show episode-003:solution.py` 或 `git -C <output_dir>/work diff episode-002 episode-003`。
+- **vLLM 报 400 `At most 0 image(s)`**：服务端禁用了图像输入，确认未传 `--enable-vision`（`prod.json` 默认 `false`）。
+- **vLLM 报 400 `"auto" tool choice requires --enable-auto-tool-choice`**：确认 `prod.json` 中 `tool_mode` 为 `"qwen_xml"`。
+- **本地请求返回 Squid 代理 HTML 错误页**：`127.0.0.1`/`localhost` 已自动绕过代理；若访问跨节点内网 IP，请把该 IP 加入 `no_proxy`。
+- **Slurm 取消作业后短时间内 `step creation temporarily disabled`**：等待几十秒待 Slurm 回收 step 后自动恢复。
+- **查看某轮实际执行的精确源码**：`git -C <output_dir>/work show episode-003:solution.py` 或 `git -C <output_dir>/work diff episode-002 episode-003`。

@@ -336,7 +336,7 @@ set -a
 source .env
 set +a
 
-TASK=chaii-hindi-and-tamil-question-answering
+TASK=dog-breed-identification
 PYTHONPATH=src /home/zjchen/miniconda3/envs/aira-dojo/bin/python \
   -m persistent_agent.src.grader_server \
   --host 0.0.0.0 \
@@ -376,9 +376,19 @@ ssh -NT \
 
 ---
 
-## 6. 在 proj55 启动 Session
+## 6. 生产配置启动 Session
 
-所有运行统一使用 [prod.json](../../configs/prod.json) 作为基准生产参数（默认值见 [operations_and_tuning.md](operations_and_tuning.md)）。确保 `data/` 中只保留 public 数据后，在 proj55 执行：
+所有运行统一使用 [prod.json](../../configs/prod.json) 作为基准生产参数（默认值见
+[operations_and_tuning.md](operations_and_tuning.md)）。`prod.json` 已设置：
+
+- `compact_trigger_tokens=120000`、`compact_context_limit_tokens=160000`
+- `reasoning_effort=medium`、`cold_start_edit_timeout_s=1800`、`episode_edit_timeout_s=1200`
+- `max_debug_bash_timeout_s=600`、`train_timeout_s=7200`、`analysis_max_turns=4`
+- `max_episodes=20`、`superimage_version=2026-07-macos-v1`
+
+### 6.1 proj54 单路（Singularity + 本地 grading）
+
+proj54 持有 private/warmup 数据，默认直接使用本地 `HostGrader`：
 
 ```bash
 cd /data/home/zjchen/aira-dojo-noise-robust
@@ -394,7 +404,35 @@ export MKL_NUM_THREADS=4
 export OPENBLAS_NUM_THREADS=4
 export TOKENIZERS_PARALLELISM=false
 
-TASK=chaii-hindi-and-tamil-question-answering
+TASK=dog-breed-identification
+PYTHONPATH=src /home/zjchen/miniconda3/envs/aira-dojo/bin/python \
+  -m persistent_agent.src.run_session \
+  --config src/persistent_agent/configs/prod.json \
+  --competition-id "$TASK" \
+  --warmup-dir "data/mlebench_warmup/${TASK}/v1" \
+  --output-dir "outputs/persistent_agent/proj54_${TASK}_run1" \
+  --log-file "logs/persistent_agent_proj54_${TASK}_run1.log"
+```
+
+### 6.2 proj55 单路（local_conda + remote grading）
+
+确保 `data/` 中只保留 public 数据后，在 proj55 执行：
+
+```bash
+cd /data/home/zjchen/aira-dojo-noise-robust
+source /home/zjchen/miniconda3/etc/profile.d/conda.sh
+conda activate aira-dojo
+set -a
+source .env
+set +a
+
+export CUDA_VISIBLE_DEVICES=0
+export OMP_NUM_THREADS=4
+export MKL_NUM_THREADS=4
+export OPENBLAS_NUM_THREADS=4
+export TOKENIZERS_PARALLELISM=false
+
+TASK=dog-breed-identification
 PYTHONPATH=src /home/zjchen/miniconda3/envs/aira-dojo/bin/python \
   -m persistent_agent.src.run_session \
   --config src/persistent_agent/configs/prod.json \
@@ -411,7 +449,10 @@ PYTHONPATH=src /home/zjchen/miniconda3/envs/aira-dojo/bin/python \
 
 说明：
 
-- 上述命令直接使用 `prod.json` 的统一默认参数（`compact_trigger=120000`、`compact_limit=160000`、`reasoning_effort=medium`、`cold_start=1800s`、`edit=1200s`、`train=7200s`、`max_episodes=20`）。如果 proj54 上 vLLM 的 `--max-model-len` 低于 160K（例如 130K 或更小），按需在 CLI 末尾显式覆盖 `--compact-trigger-tokens` 和 `--compact-context-limit-tokens`（硬上限留至少 8K–10K 余量）。
+- 上述命令直接使用 `prod.json` 的统一默认参数。如果 vLLM 的 `--max-model-len` 不足以给 160K
+  compact 上限留出 8K–10K 余量（例如只有 130K），或多路共享 vLLM 时 KV cache 抖动明显，
+  再在 CLI 末尾按 [operations_and_tuning.md](operations_and_tuning.md) 的建议覆盖
+  `--compact-trigger-tokens` 和 `--compact-context-limit-tokens`。
 - 建议每个 session 显式设置 `CUDA_VISIBLE_DEVICES`（单卡填 `0`，多卡填 `0,1` 等）以及
   `OMP/MKL/OPENBLAS_NUM_THREADS`；persistent agent 会保留这些变量，并在 prompt 中约束 Agent
   不要修改它们。
@@ -428,19 +469,58 @@ PYTHONPATH=src /home/zjchen/miniconda3/envs/aira-dojo/bin/python \
   --local-python /home/zjchen/miniconda3/envs/aira-dojo/bin/python \
   --grader-backend remote \
   --grader-url http://192.168.50.54:8765 \
-  --competition-id chaii-hindi-and-tamil-question-answering \
+  --competition-id dog-breed-identification \
   --mlebench-data-dir "$PWD/data/mlebench" \
-  --warmup-dir "$PWD/data/mlebench_warmup/chaii-hindi-and-tamil-question-answering/v1" \
-  --output-dir outputs/persistent_agent/proj55_chaii-hindi-and-tamil-question-answering_run1 \
-  --log-file logs/persistent_agent_proj55_chaii-hindi-and-tamil-question-answering_run1.log \
+  --warmup-dir "$PWD/data/mlebench_warmup/dog-breed-identification/v1" \
+  --output-dir outputs/persistent_agent/proj55_dog-breed-identification_run1 \
+  --log-file logs/persistent_agent_proj55_dog-breed-identification_run1.log \
   --resume --max-episodes 30
 ```
 
-### 6.1 多路并行
+### 6.3 两节点各 4 路并发（dog-breed-identification）
 
-proj55 有 4 张 2080 Ti，可按 GPU 分配并错峰启动：
+先在 proj54 启动 dog-breed grader 服务（见第 5 节），然后分别在两台节点执行对应命令。
+
+proj54（4 路 Singularity，每路一张卡、本地 grading）：
 
 ```bash
+cd /data/home/zjchen/aira-dojo-noise-robust
+source /home/zjchen/miniconda3/etc/profile.d/conda.sh
+conda activate aira-dojo
+set -a
+source .env
+set +a
+
+TASK=dog-breed-identification
+EXP="dog_breed_proj54_$(date +%m%d_%H%M)"
+trap 'kill 0' INT TERM
+for GPU in 0 1 2 3; do
+  CUDA_VISIBLE_DEVICES=$GPU OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 \
+    OPENBLAS_NUM_THREADS=4 TOKENIZERS_PARALLELISM=false \
+    PYTHONPATH=src /home/zjchen/miniconda3/envs/aira-dojo/bin/python \
+    -m persistent_agent.src.run_session \
+    --config src/persistent_agent/configs/prod.json \
+    --competition-id "$TASK" \
+    --warmup-dir "data/mlebench_warmup/${TASK}/v1" \
+    --output-dir "outputs/persistent_agent/${EXP}/run_${GPU}" \
+    --log-file "logs/persistent_agent_${EXP}_run_${GPU}.log" &
+  sleep 30
+done
+wait
+```
+
+proj55（4 路 local_conda，每路一张卡、共享 proj54 remote grader）：
+
+```bash
+cd /data/home/zjchen/aira-dojo-noise-robust
+source /home/zjchen/miniconda3/etc/profile.d/conda.sh
+conda activate aira-dojo
+set -a
+source .env
+set +a
+
+TASK=dog-breed-identification
+EXP="dog_breed_proj55_$(date +%m%d_%H%M)"
 trap 'kill 0' INT TERM
 for GPU in 0 1 2 3; do
   CUDA_VISIBLE_DEVICES=$GPU OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 \
@@ -452,11 +532,11 @@ for GPU in 0 1 2 3; do
     --local-python /home/zjchen/miniconda3/envs/aira-dojo/bin/python \
     --grader-backend remote \
     --grader-url http://192.168.50.54:8765 \
-    --competition-id chaii-hindi-and-tamil-question-answering \
+    --competition-id "$TASK" \
     --mlebench-data-dir "$PWD/data/mlebench" \
-    --warmup-dir "$PWD/data/mlebench_warmup/chaii-hindi-and-tamil-question-answering/v1" \
-    --output-dir "outputs/persistent_agent/proj55_chaii_${GPU}" \
-    --log-file "logs/persistent_agent_proj55_chaii_${GPU}.log" &
+    --warmup-dir "data/mlebench_warmup/${TASK}/v1" \
+    --output-dir "outputs/persistent_agent/${EXP}/run_${GPU}" \
+    --log-file "logs/persistent_agent_${EXP}_run_${GPU}.log" &
   sleep 30
 done
 wait
@@ -542,10 +622,10 @@ curl --noproxy '*' -H "X-Auth-Token: ${PERSISTENT_AGENT_GRADER_KEY}" \
   http://192.168.50.54:8765/health
 
 # proj54 审计记录
-tail -n 20 logs/persistent_agent_grader_chaii-hindi-and-tamil-question-answering.jsonl
+tail -n 20 logs/persistent_agent_grader_dog-breed-identification.jsonl
 
 # proj55 session 状态
-tail -n 20 logs/persistent_agent_proj55_chaii-hindi-and-tamil-question-answering_run1.log
+tail -n 20 logs/persistent_agent_proj55_dog-breed-identification_run1.log
 ```
 
 ### 8.2 常见问题

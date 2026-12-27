@@ -205,6 +205,9 @@ class Window:
                    prompt_tokens=110 if high else 8, completion_tokens=None, reasoning_content=None,
                    finish_reason="synthetic", raw_extra=None)
 
+    def submit_position(self, req):
+        return int(req.tool_call_id[1:])
+
     def evaluate_fixture(self, req):
         # No train or grade call. Attach a synthetic outcome after the real method returned.
         start = self.elapsed
@@ -217,7 +220,7 @@ class Window:
         self.handoff = dict(tree=self.tree, entry=req.entry_command, environment="fixture",
                             active=self.edit_elapsed_s, wall=self.edit_wall_s,
                             submitted_by="host" if req.forced_fallback else "agent",
-                            submit_index=None if req.forced_fallback else int(req.tool_call_id[1:]),
+                            submit_index=None if req.forced_fallback else self.submit_position(req),
                             trigger=label)
         self.steps.append("handoff")
         self.note("decision", self.decision)
@@ -413,12 +416,17 @@ if __name__=="__main__":
     try:
         check(sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode and __debug__, 2)
         args=sys.argv[1:]
-        check(len(args) in (2,3) and args[0]=="--repo" and args[2:] in ([],["--report"]), 2)
+        check(len(args) in (2,3,4) and args[0]=="--repo" and
+              args[2:] in ([],["--report"],["--wire"],["--wire","--report"]), 2)
         os.environ["GIT_NO_LAZY_FETCH"]="1"
-        rows=main(Path(args[1]).resolve())
-        report=dict(code=0, pairs=len(rows), observed=sum(x["identical"] for x in rows))
-        if args[2:]:
-            report["cases"]=rows
+        if "--wire" in args[2:]:
+            from wire_check import run_wire
+            report=run_wire(Path(args[1]).resolve(),sys.modules[__name__],"--report" in args[2:])
+        else:
+            rows=main(Path(args[1]).resolve())
+            report=dict(code=0, pairs=len(rows), observed=sum(x["identical"] for x in rows))
+            if args[2:]:
+                report["cases"]=rows
     except Exception as exc:
         report=dict(code=exc.args[0] if exc.args and type(exc.args[0]) is int else 99)
     print(json.dumps(report,sort_keys=True))

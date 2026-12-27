@@ -19,7 +19,7 @@ def selected(tree, first, last):
     return out
 
 
-def suite(repo):
+def suite(repo, wire=False):
     trees = reviewed_trees(repo)
     labels = pin.inspect_contract(trees)
     session = trees["src/session.py"]
@@ -44,6 +44,21 @@ def suite(repo):
         advance=selected(session, 841, 848),
         restore=selected(session, 216, 230),
     )
+    extra_calls = set()
+    extra_attributes = set()
+    if wire:
+        # Pure value transformations only. The request path ends before the transport.
+        for name, first, last in (("_split_thinking",52,58),
+                                  ("_format_qwen_tools_block",114,166),
+                                  ("_to_qwen_xml_wire_messages",169,219)):
+            fn=pin.method(client,name)
+            pin.require((fn.lineno,fn.end_lineno)==(first,last) and not fn.decorator_list,70)
+            groups["functions"].append(fn)
+        groups["shape"] = selected(client,299,350)
+        groups["request"] = selected(client,249,274)
+        extra_calls = {"getattr","set","_split_thinking","_format_qwen_tools_block",
+                       "_to_qwen_xml_wire_messages"}
+        extra_attributes = {"items","insert","split","removeprefix","setdefault"}
     code = {}
     for group, body in groups.items():
         module = ast.Module(body=body, type_ignores=[])
@@ -56,13 +71,14 @@ def suite(repo):
                 pin.require(call.id in {"list", "float", "bool", "dict", "int", "str", "max", "min",
                             "len", "round", "range", "isinstance", "_SubmissionRequest", "ToolCall",
                             "_parse_qwen_xml_tool_calls", "_estimate_tokens", "clean_and_truncate",
-                            "build_authoritative_state_block"}, 71)
+                            "build_authoritative_state_block"} | extra_calls, 71)
             elif isinstance(call, ast.Attribute):
                 pin.require(call.attr in {"get", "append", "extend", "pop", "strip", "group", "startswith",
                             "endswith", "info", "loads", "dumps", "compile", "finditer", "search", "join",
                             "save_state", "uuid4", "monotonic", "chat", "append_llm_call", "append_episode",
                             "_checkpoint", "_run_tool", "_status_footer", "_maybe_compact",
-                            "_update_best_episode", "_current_edit_budget_s", "_trim_messages_for_hard_limit"}, 71)
+                            "_update_best_episode", "_current_edit_budget_s", "_trim_messages_for_hard_limit"}
+                            | extra_attributes, 71)
             else:
                 raise pin.Failure(71)
         code[group] = compile(module, "<reviewed-"+group+">", "exec",
@@ -82,6 +98,8 @@ def reviewed_trees(repo):
 def bind(session, code, json_boundary):
     safe = {fn.__name__: fn for fn in (str, float, int, bool, list, dict, max, min, round,
                                       range, len, isinstance)}
+    if "request" in code:
+        safe.update(set=set, getattr=getattr)
     env = dict(__builtins__=safe, self=session, time=session.clock, log=Box(info=lambda *_: None),
                json=json_boundary, re=re, uuid=Box(uuid4=session.fresh_id), ToolCall=Box,
                git_status="", recent_commits="", build_authoritative_state_block=lambda **_: "fixed-state",

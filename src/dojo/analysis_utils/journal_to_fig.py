@@ -5,7 +5,7 @@ Each ``JOURNAL.jsonl`` line is expected to contain a node object under
 fields are represented as ``None`` while parsing and are ignored by numeric
 aggregations.
 
-Seven curves are produced per folder:
+Ten curves are produced per folder:
 
 ``max_score`` / ``avg_max_score``
     The best official score seen so far, taken over all runs / per run then
@@ -24,6 +24,9 @@ Seven curves are produced per folder:
     internal metric seen so far and report its official score. Equal metrics
     retain the first node in sorted journal path / file order. If that node
     has no official score, the value is missing.
+``max_weighted_selected_score`` / ``avg_weighted_selected_score`` / ``batch_weighted_selected_score``
+    Same selections ranked by (1 - w) * metric + w * warmup (default w=0.5).
+    Missing warmup leaves the metric unchanged. A valid metric is required.
 """
 
 from __future__ import annotations
@@ -35,19 +38,9 @@ import os
 from datetime import datetime
 from pathlib import Path
 from statistics import mean
-from typing import Any, Iterable
+from typing import Any, Iterable, NamedTuple
 
 import matplotlib.pyplot as plt
-
-CURVE_NAMES = (
-    "max_score",
-    "avg_max_score",
-    "max_metric",
-    "avg_max_metric",
-    "max_selected_score",
-    "avg_selected_score",
-    "batch_selected_score",
-)
 
 CURVE_TITLES = {
     "max_score": "Max Score",
@@ -57,7 +50,18 @@ CURVE_TITLES = {
     "max_selected_score": "Max Score @ Max Metric",
     "avg_selected_score": "Avg Score @ Max Metric",
     "batch_selected_score": "Score @ Batch Max Metric",
+    "max_weighted_selected_score": "Max Score @ Max Weighted Metric",
+    "avg_weighted_selected_score": "Avg Score @ Max Weighted Metric",
+    "batch_weighted_selected_score": "Score @ Batch Max Weighted Metric",
 }
+CURVE_NAMES = tuple(CURVE_TITLES)
+
+
+class Entry(NamedTuple):
+    elapsed: float
+    score: float | None
+    metric: float | None
+    weighted_metric: float | None
 
 
 def _parse_time(value: Any) -> datetime | float | None:
@@ -90,7 +94,7 @@ def _number(value: Any) -> float | None:
 
 
 def read_journal(path: str | Path) -> list[dict[str, Any]]:
-    """Read one journal, retaining the three fields needed for plotting."""
+    """Read one journal, orienting all scores so higher is better."""
     records: list[dict[str, Any]] = []
     with Path(path).open(encoding="utf-8") as handle:
         for line in handle:
@@ -100,9 +104,14 @@ def read_journal(path: str | Path) -> list[dict[str, Any]]:
                 continue
             is_lower_better = node.get("metric_info/is_lower_better")
             sign = -1 if (is_lower_better is not None and float(is_lower_better) > 0.5) else 1
+            warmup = node.get("metric_info/warmup/score")
+            if warmup is None:
+                warmup = ((node.get("metric_info") or {}).get("warmup") or {}).get("score")
+            warmup = _number(warmup)
             records.append(
                 {
                     "metric": sign * node["metric"] if node.get("metric") is not None else None,
+                    "warmup": sign * warmup if warmup is not None else None,
                     "score": sign * node["metric_info/score"] if node.get("metric_info/score") is not None else None,
                     "creation_time": node.get("creation_time"),
                 }
@@ -126,11 +135,15 @@ def _elapsed_seconds(value: datetime | float, start: datetime | float) -> float 
         return None
 
 
-def aggregate_folder(folder: str | Path, interval: float) -> tuple[list[float], dict[str, list[float | None]]]:
-    """Compute the seven curves for all journals under one folder."""
+def aggregate_folder(
+    folder: str | Path, interval: float, warmup_weight: float = 0.5,
+) -> tuple[list[float], dict[str, list[float | None]]]:
+    """Compute the curves for all journals under one folder."""
     if interval <= 0:
         raise ValueError("interval must be positive")
-    journals: list[list[tuple[float, float | None, float | None]]] = []
+    if not 0 <= warmup_weight <= 1:
+        raise ValueError("warmup_weight must be in [0, 1]")
+    journals: list[list[Entry]] = []
     max_elapsed = 0.0
     for journal_path in find_journals(folder):
         raw = read_journal(journal_path)
@@ -141,14 +154,19 @@ def aggregate_folder(folder: str | Path, interval: float) -> tuple[list[float], 
         if not times or times[0] is None:
             continue
         start = times[0]
-        entries: list[tuple[float, float | None, float | None]] = []
+        entries: list[Entry] = []
         for record, timestamp in zip(raw, times):
             if timestamp is None:
                 continue
             elapsed = _elapsed_seconds(timestamp, start)
             if elapsed is None or elapsed < 0:
                 continue
-            entries.append((elapsed, _number(record["score"]), _number(record["metric"])))
+            metric = _number(record["metric"])
+            warmup = record["warmup"]
+            weighted = metric
+            if metric is not None and warmup is not None:
+                weighted = (1 - warmup_weight) * metric + warmup_weight * warmup
+            entries.append(Entry(elapsed, _number(record["score"]), metric, weighted))
             max_elapsed = max(max_elapsed, elapsed)
         if entries:
             journals.append(entries)
@@ -160,43 +178,30 @@ def aggregate_folder(folder: str | Path, interval: float) -> tuple[list[float], 
     for cutoff in times:
         per_journal_scores: list[float] = []
         per_journal_metrics: list[float] = []
-        per_journal_selected_scores: list[float] = []
-        all_scores: list[float] = []
-        all_metrics: list[float] = []
-        batch_chosen = None
+        candidates = []
         for entries in journals:
-            selected = [entry for entry in entries if entry[0] <= cutoff]
-            scores = [entry[1] for entry in selected if entry[1] is not None]
-            metrics = [entry[2] for entry in selected if entry[2] is not None]
+            selected = [entry for entry in entries if entry.elapsed <= cutoff]
+            scores = [entry.score for entry in selected if entry.score is not None]
             if scores:
                 per_journal_scores.append(max(scores))
-                all_scores.extend(scores)
-            if metrics:
-                per_journal_metrics.append(max(metrics))
-                all_metrics.extend(metrics)
-            # The node the solver would submit: highest internal metric so far.
-            # Ties keep the earlier node, matching a plain "first best" scan.
-            chosen = None
-            for elapsed, score, metric in selected:
-                if metric is None:
-                    continue
-                if chosen is None or metric > chosen[1]:
-                    chosen = (score, metric)
-            if chosen is not None and chosen[0] is not None:
-                per_journal_selected_scores.append(chosen[0])
-            if chosen is not None and (batch_chosen is None or chosen[1] > batch_chosen[1]):
-                batch_chosen = chosen
-        curves["max_score"].append(max(all_scores) if all_scores else None)
+            valid = [entry for entry in selected if entry.metric is not None]
+            if valid:
+                candidates.append(valid)
+                per_journal_metrics.append(max(entry.metric for entry in valid))
+        curves["max_score"].append(max(per_journal_scores, default=None))
         curves["avg_max_score"].append(mean(per_journal_scores) if per_journal_scores else None)
-        curves["max_metric"].append(max(all_metrics) if all_metrics else None)
+        curves["max_metric"].append(max(per_journal_metrics, default=None))
         curves["avg_max_metric"].append(mean(per_journal_metrics) if per_journal_metrics else None)
-        curves["max_selected_score"].append(
-            max(per_journal_selected_scores) if per_journal_selected_scores else None
-        )
-        curves["avg_selected_score"].append(
-            mean(per_journal_selected_scores) if per_journal_selected_scores else None
-        )
-        curves["batch_selected_score"].append(batch_chosen[0] if batch_chosen is not None else None)
+        for suffix, rank in (
+            ("selected_score", lambda entry: entry.metric),
+            ("weighted_selected_score", lambda entry: entry.weighted_metric),
+        ):
+            winners = [max(run, key=rank) for run in candidates]
+            scores = [entry.score for entry in winners if entry.score is not None]
+            batch = max(winners, key=rank, default=None)
+            curves[f"max_{suffix}"].append(max(scores, default=None))
+            curves[f"avg_{suffix}"].append(mean(scores) if scores else None)
+            curves[f"batch_{suffix}"].append(batch.score if batch else None)
     return times, curves
 
 
@@ -219,12 +224,13 @@ def plot_folders(
     interval: float,
     output: str | Path | None = None,
     title: str | None = None,
+    warmup_weight: float = 0.5,
 ) -> Any:
     """Plot one line per folder for each aggregate metric."""
     import matplotlib.pyplot as plt
 
     folder_paths = [Path(folder) for folder in folders]
-    folder_results = [(folder, aggregate_folder(folder, interval)) for folder in folder_paths]
+    folder_results = [(folder, aggregate_folder(folder, interval, warmup_weight)) for folder in folder_paths]
     rows = math.ceil(len(CURVE_NAMES) / 3)
     figure, axes = plt.subplots(rows, 3, figsize=(18, 4 * rows), sharex=False)
     figure.suptitle(title if title is not None else _default_title(folder_paths), fontsize=14)
@@ -253,15 +259,15 @@ def format_folder_text(folder: str | Path, times: list[float], curves: dict[str,
     path = Path(folder)
     lines = [f"# {path}  journals={len(find_journals(path))}  points={len(times)}"]
     header = ["hours", *CURVE_NAMES]
-    lines.append("  ".join(f"{name:>20s}" for name in header))
-
-    def cell(value: float | None) -> str:
-        return "           -" if value is None else f"{value:20.4f}"
+    widths = [max(20, len(name)) for name in header]
+    lines.append("  ".join(name.rjust(width) for name, width in zip(header, widths)))
 
     for index, seconds in enumerate(times):
-        cells = [f"{seconds / 3600.0:20.2f}"]
-        cells.extend(cell(curves[name][index]) for name in CURVE_NAMES)
-        lines.append("  ".join(cells))
+        cells = [f"{seconds / 3600.0:.2f}"]
+        for name in CURVE_NAMES:
+            value = curves[name][index]
+            cells.append("-" if value is None else f"{value:.4f}")
+        lines.append("  ".join(cell.rjust(width) for cell, width in zip(cells, widths)))
 
     last = []
     for name in CURVE_NAMES:
@@ -275,6 +281,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folders", nargs="+", help="Folders to search recursively")
     parser.add_argument("--interval", type=float, required=True, help="Time interval in seconds")
+    parser.add_argument("--warmup-weight", type=float, default=0.5, help="Warmup share in weighted selection (0–1)")
     parser.add_argument("--output", type=Path, help="Output image path (otherwise display interactively)")
     parser.add_argument("--text", action="store_true", help="Print the curves as plain text")
     parser.add_argument("--title", help="Figure title (defaults to the folders' common parent)")
@@ -282,11 +289,11 @@ def main() -> None:
 
     if args.text:
         for folder in args.folders:
-            times, curves = aggregate_folder(folder, args.interval)
+            times, curves = aggregate_folder(folder, args.interval, args.warmup_weight)
             print(format_folder_text(folder, times, curves))
 
     if args.output is not None or not args.text:
-        figure = plot_folders(args.folders, args.interval, args.output, args.title)
+        figure = plot_folders(args.folders, args.interval, args.output, args.title, args.warmup_weight)
         if args.output is None:
             plt.show()
         else:

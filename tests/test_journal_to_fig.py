@@ -26,8 +26,8 @@ def test_read_journal_uses_data_and_flattened_metrics(tmp_path, is_lower_better,
     )
 
     assert read_journal(path) == [
-        {"creation_time": 100, "metric": None, "score": None},
-        {"creation_time": 160, "metric": sign * 2.0, "score": sign * 3.0},
+        {"creation_time": 100, "metric": None, "score": None, "warmup": None},
+        {"creation_time": 160, "metric": sign * 2.0, "score": sign * 3.0, "warmup": None},
     ]
 
 
@@ -82,9 +82,37 @@ def test_batch_selects_by_metric_across_runs_at_each_cutoff(tmp_path):
     figure = plot_folders([tmp_path], interval=60, output=tmp_path / "curves.png")
     try:
         visible_axes = [axis for axis in figure.axes if axis.get_visible()]
-        assert len(visible_axes) == 7
-        assert visible_axes[-1].get_title() == "Score @ Batch Max Metric"
+        assert len(visible_axes) == 10
+        assert visible_axes[-1].get_title() == "Score @ Batch Max Weighted Metric"
         assert (tmp_path / "curves.png").stat().st_size > 0
     finally:
         import matplotlib.pyplot as plt
         plt.close(figure)
+
+
+def test_weighted_selection_for_lower_is_better(tmp_path):
+    for run, nodes in {
+        "a": [
+            {"metric": 1, "metric_info/warmup/score": 9, "metric_info/score": 8},
+            {"metric": 3, "metric_info": {"warmup": {"score": 1}}, "metric_info/score": 4},
+        ],
+        "b": [
+            {"metric": 2, "metric_info/warmup/score": "NaN", "metric_info/score": 3},
+            {"metric": None, "metric_info/warmup/score": 0, "metric_info/score": 1},
+        ],
+    }.items():
+        path = tmp_path / run / "JOURNAL.jsonl"
+        path.parent.mkdir()
+        path.write_text("\n".join(json.dumps({"data": {
+            **node, "creation_time": index, "metric_info/is_lower_better": True,
+        }}) for index, node in enumerate(nodes)))
+
+    _, curves = aggregate_folder(tmp_path, interval=1)
+    assert curves["batch_selected_score"] == [-8, -8]
+    assert curves["batch_weighted_selected_score"] == [-3, -4]
+    assert curves["avg_weighted_selected_score"] == [-5.5, -3.5]
+    assert curves["max_weighted_selected_score"] == [-3, -3]
+    _, curves = aggregate_folder(tmp_path, interval=1, warmup_weight=0)
+    assert curves["batch_weighted_selected_score"] == curves["batch_selected_score"]
+    with pytest.raises(ValueError, match="warmup_weight"):
+        aggregate_folder(tmp_path, interval=1, warmup_weight=1.1)

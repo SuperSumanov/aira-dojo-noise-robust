@@ -244,7 +244,7 @@ class OpenAIChatClient:
         tool_choice: str | dict[str, Any] | None = None,
         temperature: float | None = None,
         timeout_s: float | None = None,
-        max_retries: int = 3,
+        max_retries: int = 5,
     ) -> LLMResponse:
         use_xml = self.cfg.tool_mode == "qwen_xml"
         wire_messages = (
@@ -286,8 +286,9 @@ class OpenAIChatClient:
                     raise
                 if attempt + 1 >= max_retries:
                     raise
-                sleep_s = min(20.0, 2.0 ** (attempt + 1))
-                log.warning("LLM call failed (%s), retrying in %.1fs...", exc, sleep_s)
+                backoff = (30.0, 90.0, 180.0, 180.0)
+                sleep_s = backoff[min(attempt, len(backoff) - 1)]
+                log.warning("LLM call failed (%s), retrying in %.1fs (attempt %d/%d)...", exc, sleep_s, attempt + 1, max_retries)
                 time.sleep(sleep_s)
         else:
             assert last_exc is not None

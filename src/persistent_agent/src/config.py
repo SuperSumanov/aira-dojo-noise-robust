@@ -42,7 +42,7 @@ class LLMConfig:
     preserve_thinking: bool = True
     temperature: float = 0.6
     top_p: float = 0.95
-    timeout_s: float = 1800.0
+    timeout_s: float = 3600.0
     extra_body: dict[str, Any] = field(default_factory=dict)
 
 
@@ -89,11 +89,9 @@ class SessionConfig:
     grader_timeout_s: float = 900.0
     grader_max_submission_bytes: int = 512 * 1024 * 1024
 
-    # Agent time and token hyperparameters
-    # Effective edit budgets deduct vLLM queueing + inference latency; edit_wall_timeout_s is a wall-clock safety cap.
-    cold_start_edit_timeout_s: float = 1800.0
-    episode_edit_timeout_s: float = 1200.0
-    edit_wall_timeout_s: float = 3600.0
+    # Agent time and token hyperparameters (unified wall-clock edit budget; LLM thinking counts toward it)
+    cold_start_edit_timeout_s: float = 3600.0
+    episode_edit_timeout_s: float = 3600.0
     default_bash_timeout_s: float = 120.0
     max_debug_bash_timeout_s: float = 600.0
     train_timeout_s: float = 7200.0

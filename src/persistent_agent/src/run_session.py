@@ -27,7 +27,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--warmup-dir", type=str)
     parser.add_argument("--public-data-dir", type=str)
     parser.add_argument("--output-dir", type=str)
-    parser.add_argument("--log-file", type=Path, help="Optional log file path (defaults to logs/persistent_agent_<run>.log).")
+    parser.add_argument("--log-file", type=Path, help="Optional log file path (defaults to <output_dir>/persistent_agent_<run>.log).")
     parser.add_argument("--resume", action="store_true", help="Resume from existing output_dir/session_state.json.")
 
     # Execution runtime
@@ -53,7 +53,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     # Time & token hyperparameters
     parser.add_argument("--cold-start-edit-timeout", type=float)
     parser.add_argument("--episode-edit-timeout", type=float)
-    parser.add_argument("--edit-wall-timeout", type=float)
     parser.add_argument("--default-bash-timeout", type=float)
     parser.add_argument("--max-debug-bash-timeout", type=float)
     parser.add_argument("--train-timeout", type=float)
@@ -105,7 +104,6 @@ def build_config(args: argparse.Namespace) -> SessionConfig:
         "grader_timeout_s": args.grader_timeout,
         "cold_start_edit_timeout_s": args.cold_start_edit_timeout,
         "episode_edit_timeout_s": args.episode_edit_timeout,
-        "edit_wall_timeout_s": args.edit_wall_timeout,
         "default_bash_timeout_s": args.default_bash_timeout,
         "max_debug_bash_timeout_s": args.max_debug_bash_timeout,
         "train_timeout_s": args.train_timeout,
@@ -186,7 +184,7 @@ def main() -> None:
 
     output_dir = Path(cfg.output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    log_file = args.log_file or (Path("logs") / f"persistent_agent_{output_dir.name}.log")
+    log_file = args.log_file or (output_dir / f"persistent_agent_{output_dir.name}.log")
     log_file.parent.mkdir(parents=True, exist_ok=True)
 
     logging.basicConfig(

@@ -140,9 +140,8 @@ class PersistentSession:
         self.turn_id = 0
         self.compactions = 0
         self.last_prompt_tokens = 0
-        # edit_elapsed_s deducts vLLM queueing + inference latency; edit_wall_s and session_elapsed_s are real wall time.
+        # edit_elapsed_s and session_elapsed_s both track real wall-clock time (including LLM latency).
         self.edit_elapsed_s = 0.0
-        self.edit_wall_s = 0.0
         self.session_elapsed_s = 0.0
         self.episodes: list[dict[str, Any]] = []
         self.best_episode: dict[str, Any] | None = None
@@ -222,7 +221,6 @@ class PersistentSession:
         self.compactions = int(state.get("compactions", 0))
         self.last_prompt_tokens = int(state.get("last_prompt_tokens", 0))
         self.edit_elapsed_s = float(state.get("edit_elapsed_s", 0.0))
-        self.edit_wall_s = float(state.get("edit_wall_s", 0.0))
         self.session_elapsed_s = float(state.get("session_elapsed_s", 0.0))
         self.episodes = list(state.get("episodes", []))
         self.best_episode = state.get("best_episode")
@@ -262,7 +260,6 @@ class PersistentSession:
                 "compactions": self.compactions,
                 "last_prompt_tokens": self.last_prompt_tokens,
                 "edit_elapsed_s": round(self.edit_elapsed_s, 3),
-                "edit_wall_s": round(self.edit_wall_s, 3),
                 "session_elapsed_s": round(self.session_elapsed_s, 3),
                 "hardware_info": self.hardware_info,
                 "best_episode": self.best_episode,
@@ -291,13 +288,62 @@ class PersistentSession:
             if not trimmed_any:
                 self.messages.pop(2)
 
+    def _apply_compaction(
+        self,
+        handoff: str,
+        *,
+        post_compact_observations: list[tuple[str, str]] | None = None,
+        post_compact_vision: list[dict[str, Any]] | None = None,
+    ) -> None:
+        git_status = self.executor.exec("git status --short", timeout_s=15.0)["stdout"]
+        recent_commits = self.executor.exec("git log --oneline -n 5 2>/dev/null || true", timeout_s=15.0)["stdout"]
+        auth_state = build_authoritative_state_block(
+            episode_id=self.episode_id,
+            edit_elapsed_s=self.edit_elapsed_s,
+            edit_timeout_s=self._current_edit_budget_s(),
+            git_status=git_status,
+            recent_commits=recent_commits,
+            episodes=self.episodes,
+            hardware_note=self.hardware_info,
+        )
+
+        self.segment_id += 1
+        self.compactions += 1
+        self.messages = [
+            {"role": "system", "content": self.system_prompt},
+            {"role": "user", "content": self.initial_task_prompt},
+            {
+                "role": "user",
+                "content": f"## Compacted Handoff Summary (Segment {self.segment_id})\n{handoff}\n\n{auth_state}",
+            },
+        ]
+        if post_compact_observations:
+            obs_blocks = [f"### {name}\n{text}" for name, text in post_compact_observations]
+            self.messages.append(
+                {
+                    "role": "user",
+                    "content": "## Tool Output From Compaction Turn\n"
+                    + "\n\n".join(obs_blocks)
+                    + self._status_footer(),
+                }
+            )
+        if post_compact_vision:
+            self.messages.extend(post_compact_vision)
+        self.last_prompt_tokens = 0
+        self._checkpoint()
+        log.info(
+            "Compaction complete -> segment=%d, estimated_tokens=%d",
+            self.segment_id,
+            _estimate_tokens(self.messages),
+        )
+
     def _maybe_compact(self) -> bool:
         effective_tokens = self.last_prompt_tokens if self.last_prompt_tokens > 0 else _estimate_tokens(self.messages)
         if effective_tokens < self.cfg.compact_trigger_tokens:
             return False
 
         log.info(
-            "Triggering compaction (episode=%d segment=%d tokens=%d trigger=%d)",
+            "Triggering auto-compaction (episode=%d segment=%d tokens=%d trigger=%d)",
             self.episode_id,
             self.segment_id,
             effective_tokens,
@@ -316,6 +362,7 @@ class PersistentSession:
             max_tokens=max_tokens,
             tools=None,
         )
+        self.edit_elapsed_s += resp.duration_s
         self.session_elapsed_s += resp.duration_s
         self.trace.append_llm_call(
             {
@@ -323,7 +370,7 @@ class PersistentSession:
                 "parent_episode_id": self.episode_id - 1 if self.episode_id > 1 else None,
                 "segment_id": self.segment_id,
                 "turn_id": self.turn_id,
-                "call_type": "compact",
+                "call_type": "auto_compact",
                 "trainable": True,
                 "messages": compact_messages,
                 "assistant_message": resp.assistant_message,
@@ -336,36 +383,8 @@ class PersistentSession:
             }
         )
 
-        git_status = self.executor.exec("git status --short", timeout_s=15.0)["stdout"]
-        recent_commits = self.executor.exec("git log --oneline -n 5 2>/dev/null || true", timeout_s=15.0)["stdout"]
-        auth_state = build_authoritative_state_block(
-            episode_id=self.episode_id,
-            edit_elapsed_s=self.edit_elapsed_s,
-            edit_timeout_s=self._current_edit_budget_s(),
-            git_status=git_status,
-            recent_commits=recent_commits,
-            episodes=self.episodes,
-            hardware_note=self.hardware_info,
-        )
-
         handoff = (resp.content or "").strip() or "(empty summary)"
-        self.segment_id += 1
-        self.compactions += 1
-        self.messages = [
-            {"role": "system", "content": self.system_prompt},
-            {"role": "user", "content": self.initial_task_prompt},
-            {
-                "role": "user",
-                "content": f"## Compacted Handoff Summary (Segment {self.segment_id})\n{handoff}\n\n{auth_state}",
-            },
-        ]
-        self.last_prompt_tokens = 0
-        self._checkpoint()
-        log.info(
-            "Compaction complete -> segment=%d, estimated_tokens=%d",
-            self.segment_id,
-            _estimate_tokens(self.messages),
-        )
+        self._apply_compaction(handoff)
         return True
 
     # ------------------------------------------------------------------
@@ -378,13 +397,13 @@ class PersistentSession:
         tok_k = (self.last_prompt_tokens if self.last_prompt_tokens > 0 else _estimate_tokens(self.messages)) / 1000.0
         trig_k = self.cfg.compact_trigger_tokens / 1000.0
         footer = (
-            f"\n[Episode {self.episode_id} | Active edit time: {int(self.edit_elapsed_s)}s / "
+            f"\n[Episode {self.episode_id} | Edit time: {int(self.edit_elapsed_s)}s / "
             f"{int(budget_s)}s (remaining {int(rem)}s) | "
             f"Context: ~{tok_k:.1f}k / {trig_k:.1f}k]"
         )
         if 0 < rem <= 180:
             footer += (
-                "\n[Warning: <3 minutes of active edit time left. Finalize your code and call "
+                "\n[Warning: <3 minutes of edit time left. Finalize your code and call "
                 "`submit_and_evaluate` soon, or the host will run the default entry command.]"
             )
         return footer
@@ -445,7 +464,7 @@ class PersistentSession:
         while True:
             if self.edit_elapsed_s >= budget_s:
                 log.info(
-                    "Episode %d active edit budget expired (%.1fs / %.1fs); forcing default submission.",
+                    "Episode %d edit budget expired (%.1fs / %.1fs); forcing default submission.",
                     self.episode_id,
                     self.edit_elapsed_s,
                     budget_s,
@@ -454,21 +473,7 @@ class PersistentSession:
                     entry_command=self.cfg.default_entry_command,
                     entry_file=self.cfg.default_entry_file,
                     submission_path=self.cfg.default_submission_path,
-                    summary="Forced fallback submission on active edit-window timeout.",
-                    forced_fallback=True,
-                )
-            if self.edit_wall_s >= self.cfg.edit_wall_timeout_s:
-                log.info(
-                    "Episode %d wall-clock edit cap expired (%.1fs / %.1fs); forcing default submission.",
-                    self.episode_id,
-                    self.edit_wall_s,
-                    self.cfg.edit_wall_timeout_s,
-                )
-                return _SubmissionRequest(
-                    entry_command=self.cfg.default_entry_command,
-                    entry_file=self.cfg.default_entry_file,
-                    submission_path=self.cfg.default_submission_path,
-                    summary="Forced fallback submission on edit wall-clock cap.",
+                    summary="Forced fallback submission on edit-window timeout.",
                     forced_fallback=True,
                 )
             if episode_turns >= self.cfg.max_turns_per_episode:
@@ -516,9 +521,7 @@ class PersistentSession:
 
             if not resp.tool_calls:
                 wall_dt = time.monotonic() - step_start
-                eff_dt = max(0.0, wall_dt - resp.duration_s)
-                self.edit_elapsed_s += eff_dt
-                self.edit_wall_s += wall_dt
+                self.edit_elapsed_s += wall_dt
                 self.session_elapsed_s += wall_dt
                 if "<tool_call>" in resp.content:
                     nudge = (
@@ -533,15 +536,21 @@ class PersistentSession:
 
             pending_vision: list[dict[str, Any]] = []
             submission_req: _SubmissionRequest | None = None
+            compact_summary: str | None = None
+            turn_observations: list[tuple[str, str]] = []
+            turn_tool_messages: list[dict[str, Any]] = []
+
             for tc in resp.tool_calls:
                 try:
                     args = json.loads(tc.arguments) if tc.arguments else {}
                 except json.JSONDecodeError as exc:
-                    self.messages.append(
+                    err_text = f"Invalid JSON arguments for {tc.name}: {exc}"
+                    turn_observations.append((tc.name, err_text))
+                    turn_tool_messages.append(
                         {
                             "role": "tool",
                             "tool_call_id": tc.id,
-                            "content": f"Invalid JSON arguments for {tc.name}: {exc}" + self._status_footer(),
+                            "content": err_text + self._status_footer(),
                         }
                     )
                     continue
@@ -557,8 +566,25 @@ class PersistentSession:
                     )
                     break
 
+                if tc.name == "compact":
+                    raw_summary = args.get("summary")
+                    if not isinstance(raw_summary, str) or not raw_summary.strip():
+                        err_text = "Tool error (compact): `summary` must be a non-empty string."
+                        turn_observations.append(("compact", err_text))
+                        turn_tool_messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": tc.id,
+                                "content": err_text + self._status_footer(),
+                            }
+                        )
+                    else:
+                        compact_summary = raw_summary.strip()
+                    continue
+
                 obs_text, vision_msg = self._run_tool(tc.name, args)
-                self.messages.append(
+                turn_observations.append((tc.name, obs_text))
+                turn_tool_messages.append(
                     {
                         "role": "tool",
                         "tool_call_id": tc.id,
@@ -569,15 +595,29 @@ class PersistentSession:
                     pending_vision.append(vision_msg)
 
             wall_dt = time.monotonic() - step_start
-            eff_dt = max(0.0, wall_dt - resp.duration_s)
-            self.edit_elapsed_s += eff_dt
-            self.edit_wall_s += wall_dt
+            self.edit_elapsed_s += wall_dt
             self.session_elapsed_s += wall_dt
 
             if submission_req is not None:
+                self.messages.extend(turn_tool_messages)
                 self._checkpoint()
                 return submission_req
 
+            if compact_summary is not None:
+                log.info(
+                    "Agent invoked active compact (episode=%d segment=%d carried_obs=%d)",
+                    self.episode_id,
+                    self.segment_id,
+                    len(turn_observations),
+                )
+                self._apply_compaction(
+                    compact_summary,
+                    post_compact_observations=turn_observations,
+                    post_compact_vision=pending_vision,
+                )
+                continue
+
+            self.messages.extend(turn_tool_messages)
             self.messages.extend(pending_vision)
             self._checkpoint()
 
@@ -731,7 +771,6 @@ class PersistentSession:
             "agent_summary": req.summary,
             "forced_fallback": req.forced_fallback,
             "edit_duration_s": round(self.edit_elapsed_s, 3),
-            "edit_wall_s": round(self.edit_wall_s, 3),
             "train_exit_code": train_res["exit_code"],
             "train_timed_out": train_res["timed_out"],
             "train_duration_s": train_res["duration_s"],
@@ -789,7 +828,7 @@ class PersistentSession:
             next_edit_min = int(round(self.cfg.episode_edit_timeout_s / 60))
             feedback_lines.append(
                 f"\nEpisode {self.episode_id} passed. You are now in Episode {self.episode_id + 1} with a fresh "
-                f"{next_edit_min}-minute active edit window. Plan your next high-leverage improvement."
+                f"{next_edit_min}-minute edit window. Plan your next high-leverage improvement."
             )
 
         feedback_text = "\n".join(feedback_lines)
@@ -844,6 +883,5 @@ class PersistentSession:
             else:
                 self.attempt_id += 1
             self.edit_elapsed_s = 0.0
-            self.edit_wall_s = 0.0
             self._checkpoint()
         return results

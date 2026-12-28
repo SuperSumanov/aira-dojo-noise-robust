@@ -133,6 +133,27 @@ def build_agent_tools(
         {
             "type": "function",
             "function": {
+                "name": "compact",
+                "description": (
+                    "Compact the conversation history into a new context segment using your handoff summary. "
+                    "Your workspace files, git history, and host-recorded episode table are preserved automatically. "
+                    "Use this when old details hinder current judgment or when pivoting to a fresh direction."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "summary": {
+                            "type": "string",
+                            "description": "Concise, non-empty handoff summary of reusable facts and next steps.",
+                        },
+                    },
+                    "required": ["summary"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "submit_and_evaluate",
                 "description": (
                     "Finish the current editing window and hand off to the host to run full training, "

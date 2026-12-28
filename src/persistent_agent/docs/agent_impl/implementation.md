@@ -22,7 +22,7 @@ flowchart TD
     Main --> Sing["SingularityExecutor.__enter__()"]
     Sing --> Daemon["容器内 daemon.py (127.0.0.1:ephemeral_port)"]
     Main --> Session["PersistentSession.run()"]
-    Session --> Edit["_run_edit_window()\n(扣除 vLLM 耗时 / Compact / 工具分发)"]
+    Session --> Edit["_run_edit_window()\n(统一墙钟计时 / 主动与兜底 Compact / 工具分发)"]
     Edit --> Eval["_run_episode_evaluation()"]
     Eval --> Git["1. _snapshot_git_episode()\n(训练前 commit + tag)"]
     Git --> Train["2. executor.exec(entry_command, train_timeout_s)"]
@@ -78,7 +78,7 @@ flowchart TD
 
 ## 3. LLM 客户端与工具协议：[llm_client.py](../../src/llm_client.py) & [tools.py](../../src/tools.py)
 
-- **代理与重试**：`_is_local_url(cfg.base_url)` 命中 `127.0.0.1`/`localhost` 时关闭 `httpx.Client(trust_env=False)`；连接错误/超时/5xx/429 指数退避重试 3 次，4xx（非 429）直接 fail fast。
+- **代理与重试**：`_is_local_url(cfg.base_url)` 命中 `127.0.0.1`/`localhost` 时关闭 `httpx.Client(trust_env=False)`；连接错误/超时/5xx/429 重试 5 次（退避 `30s/90s/180s/180s`），单次 HTTP 超时 `3600s`，4xx（非 429）直接 fail fast。
 - **推理强度**：`cfg.reasoning_effort` 非空时自动注入 `extra_body["chat_template_kwargs"] = {"enable_thinking": True, "reasoning_effort": cfg.reasoning_effort}`。
 - **双模式协议翻译**（对上层 `session.py` / `evaluation.py` 完全透明，内部统一使用标准 OpenAI `role="tool"` + `tool_calls` 消息格式）：
   - `tool_mode="qwen_xml"`（默认）：
@@ -96,23 +96,23 @@ flowchart TD
 
 `PersistentSession` 将全部运行状态原子写入 `<output_dir>/session_state.json`（临时文件 + `fsync` + `os.replace`，见 [trace.py](../../src/trace.py#L31-L38)）：
 - 游标：`episode_id`、`segment_id`、`turn_id`、`compactions`、`last_prompt_tokens`
-- 计时：`edit_elapsed_s`（有效编辑/工具耗时）、`edit_wall_s`（本轮编辑窗墙钟）、`session_elapsed_s`（总墙钟）
+- 计时：`edit_elapsed_s`（本轮编辑窗墙钟，含思考/LLM 推理耗时）、`session_elapsed_s`（总墙钟）
 - 历史：`hardware_info`、`best_episode`、`episodes`（公开摘要，**不含 `test_score`**）、`initial_task_prompt`、`messages`（仅当前活跃 segment）
 
 启动时 `_detect_hardware()` 通过容器内 `nvidia-smi` / `nproc` / `free -h` 实时探测硬件；`--resume` 时 `_restore_or_init()` 读回 `session_state.json`，若检测到硬件变化就在 `messages` 末尾追加一行 `[Host notice: session resumed on new hardware -> ...]`，不依赖 Slurm job ID、开机时钟或特定显卡型号。
 
-### 4.2 编辑窗有效计时（`_run_edit_window`）
+### 4.2 编辑窗计时（`_run_edit_window`）
 
-- 预算判定：Episode 1 用 `cold_start_edit_timeout_s`（默认 1800s），Episode 2+ 用 `episode_edit_timeout_s`（默认 1200s），同时受 `edit_wall_timeout_s`（默认 3600s）和 `max_turns_per_episode`（默认 80）三重保护。
-- 每轮扣减 vLLM 耗时：`wall_dt = time.monotonic() - step_start`，`eff_dt = max(0.0, wall_dt - resp.duration_s)`，`edit_elapsed_s += eff_dt`，`edit_wall_s += wall_dt`，`session_elapsed_s += wall_dt`。
+- 预算判定：Episode 1 用 `cold_start_edit_timeout_s`（默认 3600s），Episode 2+ 用 `episode_edit_timeout_s`（默认 3600s），并与 `max_turns_per_episode`（默认 80）共同约束单轮编辑窗。
+- 统一墙钟计时：`edit_elapsed_s` 直接累加每轮真实墙钟耗时（含思考与 LLM 推理时间），与状态栏展示的 `Edit time: Xs / Ys (remaining Zs)` 严格 1:1 对齐。
 - 每次 `bash` 超时钳制为 `min(requested, max_debug_bash_timeout_s, max(15, remaining_edit_s))`。
 - 若模型输出了 `<tool_call>` 但解析失败，显式回传 XML 格式纠错提示，避免静默空转。
 
-### 4.3 Compact 与 160K 硬上限（`_maybe_compact`）
+### 4.3 主动 `compact` 工具与 160K 兜底 Compact（`_apply_compaction` & `_maybe_compact`）
 
-1. 触发判断：优先用 vLLM 返回的真实 `self.last_prompt_tokens`（仅在 Compact 刚重置为 0 时回退 `_estimate_tokens(messages)` 即 `chars // 4`），达到 `compact_trigger_tokens` 即触发。
-2. 硬上限保护（`_trim_messages_for_hard_limit`）：若估算上下文已超过 `compact_context_limit_tokens - 4096`，先从最早的非系统 `role="tool"` 消息截短内容，仍超则丢弃最旧消息，硬保证发给 vLLM 的 `prompt + completion <= compact_context_limit_tokens`。
-3. 生成与重建：追加 `COMPACT_USER_PROMPT` 并禁用工具调用生成交接摘要（日志标记 `call_type="compact", trainable=True`），随后 `segment_id += 1`，`last_prompt_tokens = 0`，将 `messages` 重建为 `[system_prompt, initial_task_prompt, handoff_summary + build_authoritative_state_block(...)]`。
+1. **主动 `compact(summary: str)` 工具**：Agent 可随时调用 `compact` 传入非空交接摘要主动开启新 segment（空摘要返回工具错误、不切段）；若同轮同时调用了其他工具与 `compact`，先执行其他工具，再切新 segment 并将本轮工具观测结果挂入新 segment，避免丢失刚执行的结果。
+2. **宿主自动兜底 Compact（`_maybe_compact`）**：当真实 `last_prompt_tokens` 达到 `compact_trigger_tokens` 时触发；先按 `_trim_messages_for_hard_limit` 保住 `compact_context_limit_tokens` 硬上限，再追加 `COMPACT_USER_PROMPT` 生成交接摘要（日志标记 `call_type="auto_compact", trainable=True`，与主动 `agent_turn` 区分）。
+3. **统一重建（`_apply_compaction`）**：两者共用同一切段逻辑：`segment_id += 1`、`compactions += 1`、`last_prompt_tokens = 0`，将 `messages` 重建为 `[system_prompt, initial_task_prompt, handoff_summary + build_authoritative_state_block(...)]`（若有同轮工具输出则附在其后），立即落盘 checkpoint。
 
 ### 4.4 训练前 Git 快照与评测/只读审查（`_snapshot_git_episode` & `_run_episode_evaluation`）
 
@@ -132,7 +132,7 @@ flowchart TD
 
 - `config.json`：完整 `SessionConfig` 快照。
 - `session_state.json`：每轮原子更新的断点续跑状态。
-- `llm_calls.jsonl`：每次调用一行，核心字段：`episode_id`、`parent_episode_id`、`segment_id`、`turn_id`、`call_type`（`agent_turn` / `compact` / `analysis`）、`trainable`、`messages`、`assistant_message`、`reasoning_content`、`prompt_tokens`、`completion_tokens`、`finish_reason`、`duration_s`、`raw_extra`。
-- `episodes.jsonl`：每个提交节点一行，核心字段：`episode_id`、`parent_episode_id`、`git_commit`、`git_error`、`entry_command`、`forced_fallback`、`edit_duration_s`、`edit_wall_s`、`train_exit_code`、`train_timed_out`、`train_duration_s`、`valid_submission`、`is_bug`、`passed`、`cv_metric`、`warmup_score`、`test_score`、`analysis_skipped`、`analysis_turns`、`analysis_wall_s`、`analysis_effective_s`、`analysis_summary`。
+- `llm_calls.jsonl`：每次调用一行，核心字段：`episode_id`、`parent_episode_id`、`segment_id`、`turn_id`、`call_type`（`agent_turn` / `auto_compact` / `analysis`）、`trainable`、`messages`、`assistant_message`、`reasoning_content`、`prompt_tokens`、`completion_tokens`、`finish_reason`、`duration_s`、`raw_extra`。
+- `episodes.jsonl`：每个提交节点一行，核心字段：`episode_id`、`parent_episode_id`、`git_commit`、`git_error`、`entry_command`、`forced_fallback`、`edit_duration_s`、`train_exit_code`、`train_timed_out`、`train_duration_s`、`valid_submission`、`is_bug`、`passed`、`cv_metric`、`warmup_score`、`test_score`、`analysis_skipped`、`analysis_turns`、`analysis_wall_s`、`analysis_effective_s`、`analysis_summary`。
 - `episodes/ep_XXX/grading_report.json` & `warmup_report.json`：宿主机原始评测报告。
 - `work/`：持久工作区与独立 `.git` 仓库（每个 episode 对应一个 `episode-XXX` git tag，可随时 `git show episode-003:solution.py` 找回实际执行源码）。

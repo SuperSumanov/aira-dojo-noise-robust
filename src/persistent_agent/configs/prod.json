@@ -1,8 +1,7 @@
 {
   "superimage_version": "2026-07-macos-v1",
-  "cold_start_edit_timeout_s": 1800.0,
-  "episode_edit_timeout_s": 1200.0,
-  "edit_wall_timeout_s": 3600.0,
+  "cold_start_edit_timeout_s": 3600.0,
+  "episode_edit_timeout_s": 3600.0,
   "default_bash_timeout_s": 120.0,
   "max_debug_bash_timeout_s": 600.0,
   "train_timeout_s": 7200.0,
@@ -27,7 +26,7 @@
     "preserve_thinking": true,
     "temperature": 0.6,
     "top_p": 0.95,
-    "timeout_s": 1800.0
+    "timeout_s": 3600.0
   },
   "analysis_llm": {
     "model": "qwen3.8-27b",
@@ -36,6 +35,6 @@
     "preserve_thinking": true,
     "temperature": 0.3,
     "top_p": 0.95,
-    "timeout_s": 1800.0
+    "timeout_s": 3600.0
   }
 }

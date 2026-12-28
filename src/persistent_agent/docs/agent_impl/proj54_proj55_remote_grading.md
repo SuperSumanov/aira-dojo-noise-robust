@@ -411,7 +411,7 @@ PYTHONPATH=src /home/zjchen/miniconda3/envs/aira-dojo/bin/python \
   --competition-id "$TASK" \
   --warmup-dir "data/mlebench_warmup/${TASK}/v1" \
   --output-dir "outputs/persistent_agent/proj54_${TASK}_run1" \
-  --log-file "logs/persistent_agent_proj54_${TASK}_run1.log"
+  --log-file "outputs/persistent_agent/proj54_${TASK}_run1/persistent_agent_proj54_${TASK}_run1.log"
 ```
 
 ### 6.2 proj55 单路（local_conda + remote grading）
@@ -444,7 +444,7 @@ PYTHONPATH=src /home/zjchen/miniconda3/envs/aira-dojo/bin/python \
   --mlebench-data-dir "$PWD/data/mlebench" \
   --warmup-dir "$PWD/data/mlebench_warmup/${TASK}/v1" \
   --output-dir "outputs/persistent_agent/proj55_${TASK}_run1" \
-  --log-file "logs/persistent_agent_proj55_${TASK}_run1.log"
+  --log-file "outputs/persistent_agent/proj55_${TASK}_run1/persistent_agent_proj55_${TASK}_run1.log"
 ```
 
 说明：
@@ -473,7 +473,7 @@ PYTHONPATH=src /home/zjchen/miniconda3/envs/aira-dojo/bin/python \
   --mlebench-data-dir "$PWD/data/mlebench" \
   --warmup-dir "$PWD/data/mlebench_warmup/dog-breed-identification/v1" \
   --output-dir outputs/persistent_agent/proj55_dog-breed-identification_run1 \
-  --log-file logs/persistent_agent_proj55_dog-breed-identification_run1.log \
+  --log-file outputs/persistent_agent/proj55_dog-breed-identification_run1/persistent_agent_proj55_dog-breed-identification_run1.log \
   --resume --max-episodes 30
 ```
 
@@ -510,7 +510,7 @@ for GPU in 0 1 2 3; do
     --competition-id "$TASK" \
     --warmup-dir "data/mlebench_warmup/${TASK}/v1" \
     --output-dir "outputs/persistent_agent/${EXP}/run_${GPU}" \
-    --log-file "logs/persistent_agent_${EXP}_run_${GPU}.log" &
+    --log-file "outputs/persistent_agent/${EXP}/persistent_agent_${EXP}_run_${GPU}.log" &
   PIDS+=($!)
   sleep 30
 done
@@ -552,7 +552,7 @@ for GPU in 0 1 2 3; do
     --mlebench-data-dir "$PWD/data/mlebench" \
     --warmup-dir "data/mlebench_warmup/${TASK}/v1" \
     --output-dir "outputs/persistent_agent/${EXP}/run_${GPU}" \
-    --log-file "logs/persistent_agent_${EXP}_run_${GPU}.log" &
+    --log-file "outputs/persistent_agent/${EXP}/persistent_agent_${EXP}_run_${GPU}.log" &
   PIDS+=($!)
   sleep 30
 done
@@ -586,7 +586,7 @@ PYTHONPATH=src /home/zjchen/miniconda3/envs/aira-dojo/bin/python \
   --mlebench-data-dir "$PWD/data/mlebench" \
   --warmup-dir "$PWD/data/mlebench_warmup/${TASK}/v1" \
   --output-dir "outputs/persistent_agent/proj55_remote_smoke" \
-  --log-file "logs/persistent_agent_proj55_remote_smoke.log" \
+  --log-file "outputs/persistent_agent/proj55_remote_smoke/persistent_agent_proj55_remote_smoke.log" \
   --max-episodes 1 \
   --max-turns-per-episode 1 \
   --cold-start-edit-timeout 120 \
@@ -643,7 +643,7 @@ curl --noproxy '*' -H "X-Auth-Token: ${PERSISTENT_AGENT_GRADER_KEY}" \
 tail -n 20 logs/persistent_agent_grader_dog-breed-identification.jsonl
 
 # proj55 session 状态
-tail -n 20 logs/persistent_agent_proj55_dog-breed-identification_run1.log
+tail -n 20 outputs/persistent_agent/proj55_dog-breed-identification_run1/persistent_agent_proj55_dog-breed-identification_run1.log
 ```
 
 ### 8.2 常见问题

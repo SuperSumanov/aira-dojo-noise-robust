@@ -17,7 +17,7 @@ PYTHONPATH=src /research/d2/gds/zzchen2/anaconda/envs/aira-dojo/bin/python -m pe
   --competition-id chaii-hindi-and-tamil-question-answering \
   --warmup-dir data/mlebench_warmup/chaii-hindi-and-tamil-question-answering/v1 \
   --output-dir outputs/persistent_agent/chaii_run1 \
-  --log-file logs/persistent_agent_chaii_run1.log
+  --log-file outputs/persistent_agent/chaii_run1/persistent_agent_chaii_run1.log
 '
 ```
 
@@ -31,7 +31,7 @@ PYTHONPATH=src /research/d2/gds/zzchen2/anaconda/envs/aira-dojo/bin/python -m pe
   --competition-id chaii-hindi-and-tamil-question-answering \
   --warmup-dir data/mlebench_warmup/chaii-hindi-and-tamil-question-answering/v1 \
   --output-dir outputs/persistent_agent/chaii_run1 \
-  --log-file logs/persistent_agent_chaii_run1.log \
+  --log-file outputs/persistent_agent/chaii_run1/persistent_agent_chaii_run1.log \
   --resume
 ```
 
@@ -52,11 +52,10 @@ PYTHONPATH=src /research/d2/gds/zzchen2/anaconda/envs/aira-dojo/bin/python -m pe
 | `compact_context_limit_tokens` / `--compact-context-limit-tokens` | `160000` | Compact 轮次的上下文硬上限（`prompt + completion <= limit`）。必须低于 vLLM `--max-model-len` 至少 8K–10K（如 130K 服务覆盖为 `120000`）。 |
 | `turn_max_tokens` / `--turn-max-tokens` | `16384` | 普通工具轮单次生成上限（含 `<think>`）。 |
 | `compact_max_tokens` / `--compact-max-tokens` | `16384` | Compact 摘要单次生成上限（含 `<think>`）。 |
-| `analysis_turn_max_tokens` | `16384` | 只读 Analysis Agent 单轮生成上限（含 `<think>`）；`agent_llm`/`analysis_llm` HTTP 超时均为 `1800s`。 |
+| `analysis_turn_max_tokens` | `16384` | 只读 Analysis Agent 单轮生成上限（含 `<think>`）；`agent_llm`/`analysis_llm` HTTP 超时均为 `3600s`（重试 5 次，退避 `30s/90s/180s/180s`）。 |
 | `reasoning_effort` / `--reasoning-effort` | `medium` | 推理强度；配合 `preserve_thinking=true` 保留同 segment 内的 `<think>` 以命中 vLLM prefix cache。 |
-| `cold_start_edit_timeout_s` / `--cold-start-edit-timeout` | `1800` (30m) | Episode 1 冷启动有效编辑预算（**已扣除 vLLM 排队与推理耗时**）。 |
-| `episode_edit_timeout_s` / `--episode-edit-timeout` | `1200` (20m) | Episode 2+ 常规有效编辑预算（**已扣除 vLLM 排队与推理耗时**）。 |
-| `edit_wall_timeout_s` / `--edit-wall-timeout` | `3600` (60m) | 单次编辑窗墙钟兜底上限（含 vLLM 排队）。 |
+| `cold_start_edit_timeout_s` / `--cold-start-edit-timeout` | `3600` (60m) | Episode 1 冷启动编辑窗总墙钟预算（含思考与 LLM 推理时间）。 |
+| `episode_edit_timeout_s` / `--episode-edit-timeout` | `3600` (60m) | Episode 2+ 常规编辑窗总墙钟预算（含思考与 LLM 推理时间）。 |
 | `default_bash_timeout_s` / `--default-bash-timeout` | `120` (2m) | 模型调用 `bash` 且未显式传 `timeout_s` 时的默认超时。 |
 | `max_debug_bash_timeout_s` / `--max-debug-bash-timeout` | `600` (10m) | 编辑窗内单次 `bash` 超时硬上限。 |
 | `train_timeout_s` / `--train-timeout` | `7200` (2h) | 宿主接管执行 `submit_and_evaluate` 完整训练的超时上限。 |
@@ -93,7 +92,7 @@ for i in $(seq 0 $((NUM_RUNS - 1))); do
       --competition-id chaii-hindi-and-tamil-question-answering \
       --warmup-dir data/mlebench_warmup/chaii-hindi-and-tamil-question-answering/v1 \
       --output-dir outputs/persistent_agent/${EXP}/run_${i} \
-      --log-file logs/persistent_agent_${EXP}_run_${i}.log
+      --log-file outputs/persistent_agent/${EXP}/persistent_agent_${EXP}_run_${i}.log
   " &
   PIDS+=($!)
   sleep 30   # 错峰启动，避免所有 session 在 t=0 同时冷启动砸向 vLLM
@@ -120,7 +119,7 @@ PYTHONPATH=src /research/d2/gds/zzchen2/anaconda/envs/aira-dojo/bin/python -m pe
   --competition-id chaii-hindi-and-tamil-question-answering \
   --warmup-dir data/mlebench_warmup/chaii-hindi-and-tamil-question-answering/v1 \
   --output-dir "outputs/persistent_agent/chaii_arr_${SLURM_ARRAY_JOB_ID}/run_${SLURM_ARRAY_TASK_ID}" \
-  --log-file "logs/persistent_agent_arr_${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}.log" \
+  --log-file "outputs/persistent_agent/chaii_arr_${SLURM_ARRAY_JOB_ID}/persistent_agent_arr_${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}.log" \
   --base-url "http://<vllm_host>:8000/v1" \
   --analysis-base-url "http://<vllm_host>:8000/v1"
 ```
@@ -144,7 +143,7 @@ for gpu in 0 1 2 3; do
     --competition-id chaii-hindi-and-tamil-question-answering \
     --warmup-dir data/mlebench_warmup/chaii-hindi-and-tamil-question-answering/v1 \
     --output-dir "outputs/persistent_agent/${EXP}/run_${gpu}" \
-    --log-file "logs/persistent_agent_${EXP}_run_${gpu}.log" \
+    --log-file "outputs/persistent_agent/${EXP}/persistent_agent_${EXP}_run_${gpu}.log" \
     > /dev/null 2>&1 &
   PIDS+=($!)
   sleep 30

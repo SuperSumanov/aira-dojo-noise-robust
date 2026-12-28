@@ -208,7 +208,7 @@ def test_session_full_loop_compact_analysis_and_resume(tmp_path: Path):
     assert len(ep_rows) == 3
     assert ep_rows[0]["git_commit"] is not None
     assert ep_rows[0]["git_error"] is None
-    assert any(r["call_type"] == "compact" and r["trainable"] is True for r in llm_rows)
+    assert any(r["call_type"] == "auto_compact" and r["trainable"] is True for r in llm_rows)
     analysis_rows = [r for r in llm_rows if r["call_type"] == "analysis"]
     assert analysis_rows and all(r["trainable"] is False and len(r["messages"]) >= 2 for r in analysis_rows)
     # Verify entry_file source was inlined into the analysis prompt.
@@ -278,3 +278,74 @@ def test_execution_failure_skips_analysis_and_ignores_hf_cache(tmp_path: Path):
     assert res[0]["git_commit"] is not None
     assert "solution.py" in tracked
     assert ".hf/weights.bin" not in tracked
+
+
+def test_active_compact_tool_validation_and_same_turn_tool_carryover(tmp_path: Path):
+    output_dir = tmp_path / "run_active_compact"
+    work_dir = output_dir / "work"
+    work_dir.mkdir(parents=True)
+
+    cfg = SessionConfig(
+        output_dir=str(output_dir),
+        max_episodes=1,
+        cold_start_edit_timeout_s=600.0,
+        compact_trigger_tokens=100_000,
+        enable_vision=False,
+    )
+
+    script = (
+        "from pathlib import Path\n"
+        "Path('submission.csv').write_text('id,PredictionString\\n1,ok\\n')\n"
+        "print('OOF CV: 0.70')\n"
+    )
+    agent_llm = ScriptedLLM(
+        [
+            # Empty summary should fail without compacting.
+            _resp("Trying empty compact.", [("compact", {"summary": "   "})]),
+            # Same-turn write_file + valid compact should execute write_file and carry its result into segment 1.
+            _resp(
+                "Writing solution and compacting.",
+                [
+                    ("write_file", {"path": "solution.py", "content": script}),
+                    ("compact", {"summary": "Pivoting cleanly after writing solution.py."}),
+                ],
+            ),
+            # Submit in segment 1.
+            _resp("Submitting.", [("submit_and_evaluate", {"entry_command": "python3 solution.py"})]),
+        ]
+    )
+    analysis_llm = ScriptedLLM(
+        [
+            _resp("", [("submit_review", {"is_bug": False, "summary": "Good.", "metric": 0.70})]),
+        ]
+    )
+    grader = FakeGrader([(True, 0.69, 0.71)])
+
+    with LocalDaemonExecutor(working_dir=work_dir) as ex:
+        session = PersistentSession(
+            cfg=cfg,
+            executor=ex,
+            agent_llm=agent_llm,
+            analysis_llm=analysis_llm,
+            grader=grader,
+            working_dir=work_dir,
+            output_dir=output_dir,
+            resume=False,
+        )
+        res = session.run()
+
+    assert len(res) == 1 and res[0]["passed"] is True
+    assert session.compactions == 1
+    assert session.segment_id == 1
+
+    # Turn 2 (after rejected empty compact) still in segment 0 with error message.
+    turn2_msgs = agent_llm.calls[1]["messages"]
+    assert any("summary` must be a non-empty string" in str(m.get("content", "")) for m in turn2_msgs)
+
+    # Turn 3 (after valid active compact) is in segment 1 with handoff summary AND write_file output carried over.
+    turn3_msgs = agent_llm.calls[2]["messages"]
+    assert len(turn3_msgs) == 4
+    assert "Pivoting cleanly after writing solution.py." in turn3_msgs[2]["content"]
+    assert "Tool Output From Compaction Turn" in turn3_msgs[3]["content"]
+    assert "Wrote solution.py" in turn3_msgs[3]["content"]
+    assert (work_dir / "solution.py").is_file()

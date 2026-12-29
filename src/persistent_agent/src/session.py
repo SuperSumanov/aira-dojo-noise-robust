@@ -288,62 +288,13 @@ class PersistentSession:
             if not trimmed_any:
                 self.messages.pop(2)
 
-    def _apply_compaction(
-        self,
-        handoff: str,
-        *,
-        post_compact_observations: list[tuple[str, str]] | None = None,
-        post_compact_vision: list[dict[str, Any]] | None = None,
-    ) -> None:
-        git_status = self.executor.exec("git status --short", timeout_s=15.0)["stdout"]
-        recent_commits = self.executor.exec("git log --oneline -n 5 2>/dev/null || true", timeout_s=15.0)["stdout"]
-        auth_state = build_authoritative_state_block(
-            episode_id=self.episode_id,
-            edit_elapsed_s=self.edit_elapsed_s,
-            edit_timeout_s=self._current_edit_budget_s(),
-            git_status=git_status,
-            recent_commits=recent_commits,
-            episodes=self.episodes,
-            hardware_note=self.hardware_info,
-        )
-
-        self.segment_id += 1
-        self.compactions += 1
-        self.messages = [
-            {"role": "system", "content": self.system_prompt},
-            {"role": "user", "content": self.initial_task_prompt},
-            {
-                "role": "user",
-                "content": f"## Compacted Handoff Summary (Segment {self.segment_id})\n{handoff}\n\n{auth_state}",
-            },
-        ]
-        if post_compact_observations:
-            obs_blocks = [f"### {name}\n{text}" for name, text in post_compact_observations]
-            self.messages.append(
-                {
-                    "role": "user",
-                    "content": "## Tool Output From Compaction Turn\n"
-                    + "\n\n".join(obs_blocks)
-                    + self._status_footer(),
-                }
-            )
-        if post_compact_vision:
-            self.messages.extend(post_compact_vision)
-        self.last_prompt_tokens = 0
-        self._checkpoint()
-        log.info(
-            "Compaction complete -> segment=%d, estimated_tokens=%d",
-            self.segment_id,
-            _estimate_tokens(self.messages),
-        )
-
     def _maybe_compact(self) -> bool:
         effective_tokens = self.last_prompt_tokens if self.last_prompt_tokens > 0 else _estimate_tokens(self.messages)
         if effective_tokens < self.cfg.compact_trigger_tokens:
             return False
 
         log.info(
-            "Triggering auto-compaction (episode=%d segment=%d tokens=%d trigger=%d)",
+            "Triggering compaction (episode=%d segment=%d tokens=%d trigger=%d)",
             self.episode_id,
             self.segment_id,
             effective_tokens,
@@ -370,7 +321,7 @@ class PersistentSession:
                 "parent_episode_id": self.episode_id - 1 if self.episode_id > 1 else None,
                 "segment_id": self.segment_id,
                 "turn_id": self.turn_id,
-                "call_type": "auto_compact",
+                "call_type": "compact",
                 "trainable": True,
                 "messages": compact_messages,
                 "assistant_message": resp.assistant_message,
@@ -383,8 +334,36 @@ class PersistentSession:
             }
         )
 
+        git_status = self.executor.exec("git status --short", timeout_s=15.0)["stdout"]
+        recent_commits = self.executor.exec("git log --oneline -n 5 2>/dev/null || true", timeout_s=15.0)["stdout"]
+        auth_state = build_authoritative_state_block(
+            episode_id=self.episode_id,
+            edit_elapsed_s=self.edit_elapsed_s,
+            edit_timeout_s=self._current_edit_budget_s(),
+            git_status=git_status,
+            recent_commits=recent_commits,
+            episodes=self.episodes,
+            hardware_note=self.hardware_info,
+        )
+
         handoff = (resp.content or "").strip() or "(empty summary)"
-        self._apply_compaction(handoff)
+        self.segment_id += 1
+        self.compactions += 1
+        self.messages = [
+            {"role": "system", "content": self.system_prompt},
+            {"role": "user", "content": self.initial_task_prompt},
+            {
+                "role": "user",
+                "content": f"## Compacted Handoff Summary (Segment {self.segment_id})\n{handoff}\n\n{auth_state}",
+            },
+        ]
+        self.last_prompt_tokens = 0
+        self._checkpoint()
+        log.info(
+            "Compaction complete -> segment=%d, estimated_tokens=%d",
+            self.segment_id,
+            _estimate_tokens(self.messages),
+        )
         return True
 
     # ------------------------------------------------------------------
@@ -536,21 +515,15 @@ class PersistentSession:
 
             pending_vision: list[dict[str, Any]] = []
             submission_req: _SubmissionRequest | None = None
-            compact_summary: str | None = None
-            turn_observations: list[tuple[str, str]] = []
-            turn_tool_messages: list[dict[str, Any]] = []
-
             for tc in resp.tool_calls:
                 try:
                     args = json.loads(tc.arguments) if tc.arguments else {}
                 except json.JSONDecodeError as exc:
-                    err_text = f"Invalid JSON arguments for {tc.name}: {exc}"
-                    turn_observations.append((tc.name, err_text))
-                    turn_tool_messages.append(
+                    self.messages.append(
                         {
                             "role": "tool",
                             "tool_call_id": tc.id,
-                            "content": err_text + self._status_footer(),
+                            "content": f"Invalid JSON arguments for {tc.name}: {exc}" + self._status_footer(),
                         }
                     )
                     continue
@@ -566,25 +539,8 @@ class PersistentSession:
                     )
                     break
 
-                if tc.name == "compact":
-                    raw_summary = args.get("summary")
-                    if not isinstance(raw_summary, str) or not raw_summary.strip():
-                        err_text = "Tool error (compact): `summary` must be a non-empty string."
-                        turn_observations.append(("compact", err_text))
-                        turn_tool_messages.append(
-                            {
-                                "role": "tool",
-                                "tool_call_id": tc.id,
-                                "content": err_text + self._status_footer(),
-                            }
-                        )
-                    else:
-                        compact_summary = raw_summary.strip()
-                    continue
-
                 obs_text, vision_msg = self._run_tool(tc.name, args)
-                turn_observations.append((tc.name, obs_text))
-                turn_tool_messages.append(
+                self.messages.append(
                     {
                         "role": "tool",
                         "tool_call_id": tc.id,
@@ -599,25 +555,9 @@ class PersistentSession:
             self.session_elapsed_s += wall_dt
 
             if submission_req is not None:
-                self.messages.extend(turn_tool_messages)
                 self._checkpoint()
                 return submission_req
 
-            if compact_summary is not None:
-                log.info(
-                    "Agent invoked active compact (episode=%d segment=%d carried_obs=%d)",
-                    self.episode_id,
-                    self.segment_id,
-                    len(turn_observations),
-                )
-                self._apply_compaction(
-                    compact_summary,
-                    post_compact_observations=turn_observations,
-                    post_compact_vision=pending_vision,
-                )
-                continue
-
-            self.messages.extend(turn_tool_messages)
             self.messages.extend(pending_vision)
             self._checkpoint()
 

@@ -4,7 +4,7 @@
 
 Warmup 从现有 `prepared/public` 中保留一小部分训练样本，把去掉标签后的输入追加到测试输入。Agent 照常训练并生成一份完整的 `submission.csv`。可信 task 按 ID 拆分提交，对原测试与 warmup 分别调用同一个上游 grader；analysis 接收 warmup 汇总分，用来检查预处理、推理、指标和提交链路。方案排序继续使用脚本自己的 CV（cross validation，交叉验证或留出验证）得分。
 
-已接入五个任务：
+已接入七个任务：
 
 |任务|原训练|原测试输入|warmup|转换实现|
 |---|---:|---:|---:|---|
@@ -13,6 +13,8 @@ Warmup 从现有 `prepared/public` 中保留一小部分训练样本，把去掉
 |dog breed|9,199|1,023|205|`warmup/converters/dogs.py`|
 |TensorFlow QA|276,635|30,738|500|`warmup/converters/tensorflow.py`|
 |AI4Code|119,256|20,000|500|`warmup/converters/ai4code.py`|
+|RANZCR CLiP|27,074|3,009|500|`warmup/converters/ranzcr.py`|
+|Random Acts of Pizza|2,878|1,162|233|`warmup/converters/pizza.py`|
 
 代码路径相对于 `src/dojo/tasks/mlebench/`。逐任务的数据排列、评测细节、转换步骤、风险与验证记录放在 `datasets/`。其中 `denoising-dirty-documents.md` 尚未接入转换器。实验命令见 `RUNNING.md`。
 
@@ -39,7 +41,7 @@ data/mlebench_warmup/<competition>/v1/
 
 已有目标目录会报错；切分参数改变时使用新版本路径。manifest 记录了公开文件清单和摘要；运行时 grader 校验 manifest 身份、warmup 答案摘要和 sample 摘要，并核对原测试及 warmup 答案 ID。
 
-`datasets.py` 保留通用 CSV 读取、ID/图片集合校验和整组分层抽样。各任务转换放在 `converters/` 独立文件，`converters/__init__.py` 的 `CONVERTERS` 明确列出支持项。TensorFlow QA 用两遍 JSONL 流式处理，避免加载约 15 GB 的完整训练文件。
+`datasets.py` 保留通用 CSV 读取、ID/图片集合校验、整组分层抽样，以及各任务的提交 ID 列名（`ID_COLUMNS`，如 `id`、`example_id`、`StudyInstanceUID`、`request_id`）和 sample 文件名映射（`SAMPLE_FILES`，如 `sample_submission.csv` 与 `sampleSubmission.csv`）。各任务转换放在 `converters/` 独立文件，`converters/__init__.py` 的 `CONVERTERS` 明确列出支持项。TensorFlow QA 用两遍 JSONL 流式处理，避免加载约 15 GB 的完整训练文件。
 
 ### TensorFlow QA：输入样本数与提交行数的对应
 

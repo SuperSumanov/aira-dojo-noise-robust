@@ -12,14 +12,14 @@ from mlebench.data import get_leaderboard
 from mlebench.grade_helpers import CompetitionReport
 from mlebench.utils import read_csv
 
-from dojo.tasks.mlebench.warmup.datasets import check_ids
+from dojo.tasks.mlebench.warmup.datasets import ID_COLUMNS, check_ids
 
 FEEDBACK_PREFIX = "\n\n[Harness warmup grading]\n"
 
 
-def load_answers(path: Path):
+def load_answers(path: Path, id_column: str):
     if path.suffix == ".csv":
-        return read_csv(path, dtype={"id": str})
+        return read_csv(path, dtype={id_column: str})
     if path.suffix != ".jsonl":
         raise ValueError(f"Unsupported answer format: {path.suffix}")
     records = []
@@ -35,9 +35,9 @@ def load_answers(path: Path):
     return records
 
 
-def answer_ids(answers):
+def answer_ids(answers, id_column: str):
     if isinstance(answers, pd.DataFrame):
-        return check_ids(answers["id"])
+        return check_ids(answers[id_column])
     identifiers = check_ids(record["example_id"] for record in answers)
     return [f"{identifier}_{kind}" for identifier in identifiers for kind in ["short", "long"]]
 
@@ -60,14 +60,16 @@ class WarmupGrader:
         digest = hashlib.sha256(answer_path.read_bytes()).hexdigest()
         if digest != self.manifest["private_inventory"][filename]["sha256"]:
             raise ValueError("Warmup answers changed after preparation")
-        sample_path = self.directory / "public/sample_submission.csv"
+        self.id_column = ID_COLUMNS[competition.id]
+        sample_name = competition.sample_submission.name
+        sample_path = self.directory / "public" / sample_name
         digest = hashlib.sha256(sample_path.read_bytes()).hexdigest()
-        if digest != self.manifest["public_inventory"]["sample_submission.csv"]["sha256"]:
+        if digest != self.manifest["public_inventory"][sample_name]["sha256"]:
             raise ValueError("Warmup sample submission changed after preparation")
-        self.original_answers = load_answers(competition.answers)
-        self.warmup_answers = load_answers(answer_path)
-        self.original_ids = set(answer_ids(self.original_answers))
-        self.warmup_ids = set(answer_ids(self.warmup_answers))
+        self.original_answers = load_answers(competition.answers, self.id_column)
+        self.warmup_answers = load_answers(answer_path, self.id_column)
+        self.original_ids = set(answer_ids(self.original_answers, self.id_column))
+        self.warmup_ids = set(answer_ids(self.warmup_answers, self.id_column))
         if self.original_ids != set(self.manifest["original_submission_ids"]):
             raise ValueError("Original test answers do not match the warmup version")
         if self.warmup_ids != set(self.manifest["warmup_submission_ids"]):
@@ -108,13 +110,12 @@ class WarmupGrader:
 
     def grade(self, submission_path: Path, output_dir: Path):
         try:
-            submission = read_csv(submission_path, dtype={"id": str, "example_id": str})
+            submission = read_csv(submission_path, dtype={self.id_column: str})
         except (pd.errors.ParserError, pd.errors.EmptyDataError, UnicodeDecodeError):
             return self.invalid_submission(submission_path, output_dir, "invalid_csv")
-        identifier_column = "example_id" if isinstance(self.original_answers, list) else "id"
-        if identifier_column not in submission:
+        if self.id_column not in submission:
             return self.invalid_submission(submission_path, output_dir, "missing_id_column")
-        identifiers = submission[identifier_column]
+        identifiers = submission[self.id_column]
         if identifiers.isna().any() or identifiers.eq("").any() or identifiers.duplicated().any():
             return self.invalid_submission(submission_path, output_dir, "empty_or_duplicate_ids")
         if set(identifiers) != self.original_ids | self.warmup_ids:

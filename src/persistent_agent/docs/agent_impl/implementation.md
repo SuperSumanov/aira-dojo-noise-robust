@@ -22,7 +22,7 @@ flowchart TD
     Main --> Sing["SingularityExecutor.__enter__()"]
     Sing --> Daemon["容器内 daemon.py (127.0.0.1:ephemeral_port)"]
     Main --> Session["PersistentSession.run()"]
-    Session --> Edit["_run_edit_window()\n(统一墙钟计时 / 主动与兜底 Compact / 工具分发)"]
+    Session --> Edit["_run_edit_window()\n(统一墙钟计时 / Compact / 工具分发)"]
     Edit --> Eval["_run_episode_evaluation()"]
     Eval --> Git["1. _snapshot_git_episode()\n(训练前 commit + tag)"]
     Git --> Train["2. executor.exec(entry_command, train_timeout_s)"]
@@ -108,11 +108,11 @@ flowchart TD
 - 每次 `bash` 超时钳制为 `min(requested, max_debug_bash_timeout_s, max(15, remaining_edit_s))`。
 - 若模型输出了 `<tool_call>` 但解析失败，显式回传 XML 格式纠错提示，避免静默空转。
 
-### 4.3 主动 `compact` 工具与 160K 兜底 Compact（`_apply_compaction` & `_maybe_compact`）
+### 4.3 Compact 与 160K 硬上限（`_maybe_compact`）
 
-1. **主动 `compact(summary: str)` 工具**：Agent 可随时调用 `compact` 传入非空交接摘要主动开启新 segment（空摘要返回工具错误、不切段）；若同轮同时调用了其他工具与 `compact`，先执行其他工具，再切新 segment 并将本轮工具观测结果挂入新 segment，避免丢失刚执行的结果。
-2. **宿主自动兜底 Compact（`_maybe_compact`）**：当真实 `last_prompt_tokens` 达到 `compact_trigger_tokens` 时触发；先按 `_trim_messages_for_hard_limit` 保住 `compact_context_limit_tokens` 硬上限，再追加 `COMPACT_USER_PROMPT` 生成交接摘要（日志标记 `call_type="auto_compact", trainable=True`，与主动 `agent_turn` 区分）。
-3. **统一重建（`_apply_compaction`）**：两者共用同一切段逻辑：`segment_id += 1`、`compactions += 1`、`last_prompt_tokens = 0`，将 `messages` 重建为 `[system_prompt, initial_task_prompt, handoff_summary + build_authoritative_state_block(...)]`（若有同轮工具输出则附在其后），立即落盘 checkpoint。
+1. 触发判断：优先用 vLLM 返回的真实 `self.last_prompt_tokens`（仅在 Compact 刚重置为 0 时回退 `_estimate_tokens(messages)` 即 `chars // 4`），达到 `compact_trigger_tokens` 即触发。
+2. 硬上限保护（`_trim_messages_for_hard_limit`）：若估算上下文已超过 `compact_context_limit_tokens - 4096`，先从最早的非系统 `role="tool"` 消息截短内容，仍超则丢弃最旧消息，硬保证发给 vLLM 的 `prompt + completion <= compact_context_limit_tokens`。
+3. 生成与重建：追加 `COMPACT_USER_PROMPT` 并禁用工具调用生成交接摘要（日志标记 `call_type="compact", trainable=True`），随后 `segment_id += 1`、`compactions += 1`、`last_prompt_tokens = 0`，将 `messages` 重建为 `[system_prompt, initial_task_prompt, handoff_summary + build_authoritative_state_block(...)]`。
 
 ### 4.4 训练前 Git 快照与评测/只读审查（`_snapshot_git_episode` & `_run_episode_evaluation`）
 
@@ -132,7 +132,7 @@ flowchart TD
 
 - `config.json`：完整 `SessionConfig` 快照。
 - `session_state.json`：每轮原子更新的断点续跑状态。
-- `llm_calls.jsonl`：每次调用一行，核心字段：`episode_id`、`parent_episode_id`、`segment_id`、`turn_id`、`call_type`（`agent_turn` / `auto_compact` / `analysis`）、`trainable`、`messages`、`assistant_message`、`reasoning_content`、`prompt_tokens`、`completion_tokens`、`finish_reason`、`duration_s`、`raw_extra`。
+- `llm_calls.jsonl`：每次调用一行，核心字段：`episode_id`、`parent_episode_id`、`segment_id`、`turn_id`、`call_type`（`agent_turn` / `compact` / `analysis`）、`trainable`、`messages`、`assistant_message`、`reasoning_content`、`prompt_tokens`、`completion_tokens`、`finish_reason`、`duration_s`、`raw_extra`。
 - `episodes.jsonl`：每个提交节点一行，核心字段：`episode_id`、`parent_episode_id`、`git_commit`、`git_error`、`entry_command`、`forced_fallback`、`edit_duration_s`、`train_exit_code`、`train_timed_out`、`train_duration_s`、`valid_submission`、`is_bug`、`passed`、`cv_metric`、`warmup_score`、`test_score`、`analysis_skipped`、`analysis_turns`、`analysis_wall_s`、`analysis_effective_s`、`analysis_summary`。
 - `episodes/ep_XXX/grading_report.json` & `warmup_report.json`：宿主机原始评测报告。
 - `work/`：持久工作区与独立 `.git` 仓库（每个 episode 对应一个 `episode-XXX` git tag，可随时 `git show episode-003:solution.py` 找回实际执行源码）。

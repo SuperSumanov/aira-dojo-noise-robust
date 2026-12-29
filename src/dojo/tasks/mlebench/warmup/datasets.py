@@ -6,8 +6,33 @@ from pathlib import Path
 import pandas as pd
 
 
+ID_COLUMNS = {
+    "AI4Code": "id",
+    "chaii-hindi-and-tamil-question-answering": "id",
+    "tgs-salt-identification-challenge": "id",
+    "dog-breed-identification": "id",
+    "tensorflow2-question-answering": "example_id",
+    "ranzcr-clip-catheter-line-classification": "StudyInstanceUID",
+    "random-acts-of-pizza": "request_id",
+}
+
+SAMPLE_FILES = {
+    "AI4Code": "sample_submission.csv",
+    "chaii-hindi-and-tamil-question-answering": "sample_submission.csv",
+    "tgs-salt-identification-challenge": "sample_submission.csv",
+    "dog-breed-identification": "sample_submission.csv",
+    "tensorflow2-question-answering": "sample_submission.csv",
+    "ranzcr-clip-catheter-line-classification": "sample_submission.csv",
+    "random-acts-of-pizza": "sampleSubmission.csv",
+}
+
+
 def read_table(path: Path) -> pd.DataFrame:
-    return pd.read_csv(path, dtype={"id": str, "example_id": str}, keep_default_na=False)
+    return pd.read_csv(
+        path,
+        dtype={column: str for column in set(ID_COLUMNS.values())},
+        keep_default_na=False,
+    )
 
 
 def check_ids(values) -> list[str]:

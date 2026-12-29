@@ -119,7 +119,7 @@ def build_agent_tools(
             "type": "function",
             "function": {
                 "name": "write_file",
-                "description": "Create or overwrite a text file under the session workspace (e.g., scripts or notes.md).",
+                "description": "Create or overwrite a text file under the session workspace (e.g., scripts or helper modules).",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -127,27 +127,6 @@ def build_agent_tools(
                         "content": {"type": "string", "description": "Full file content."},
                     },
                     "required": ["path", "content"],
-                },
-            },
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "compact",
-                "description": (
-                    "Compact the conversation history into a new context segment using your handoff summary. "
-                    "Your workspace files, git history, and host-recorded episode table are preserved automatically. "
-                    "Use this when old details hinder current judgment or when pivoting to a fresh direction."
-                ),
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "summary": {
-                            "type": "string",
-                            "description": "Concise, non-empty handoff summary of reusable facts and next steps.",
-                        },
-                    },
-                    "required": ["summary"],
                 },
             },
         },

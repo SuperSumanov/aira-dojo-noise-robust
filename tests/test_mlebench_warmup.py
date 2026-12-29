@@ -18,7 +18,7 @@ from dojo.core.solvers.operators.analyze_warmup import analyze_warmup_op
 from dojo.core.solvers.utils.journal import Node
 from dojo.tasks.mlebench.task_warmup import MLEBenchTaskWarmup
 from dojo.tasks.mlebench.warmup.converters import CONVERTERS
-from dojo.tasks.mlebench.warmup.datasets import read_table
+from dojo.tasks.mlebench.warmup.datasets import ID_COLUMNS, SAMPLE_FILES, read_table
 from dojo.tasks.mlebench.warmup.grade import WarmupGrader, append_feedback
 from dojo.tasks.mlebench.warmup.prepare import inventory, prepare_warmup
 
@@ -26,6 +26,8 @@ CHAI = "chaii-hindi-and-tamil-question-answering"
 SALT = "tgs-salt-identification-challenge"
 DOGS = "dog-breed-identification"
 TFQA = "tensorflow2-question-answering"
+RANZCR = "ranzcr-clip-catheter-line-classification"
+PIZZA = "random-acts-of-pizza"
 
 
 def make_prepared(root, competition_id):
@@ -97,6 +99,76 @@ def make_prepared(root, competition_id):
             sample = answers.copy()
             sample.loc[:, sample.columns != "id"] = 1 / 120
         sample.to_csv(public / "sample_submission.csv", index=False)
+    elif competition_id == RANZCR:
+        classes = importlib.import_module(
+            "mlebench.competitions.ranzcr-clip-catheter-line-classification.classes"
+        ).CLASSES
+        for directory, identifiers in [("train", train_ids), ("test", test_ids)]:
+            (public / directory).mkdir(parents=True)
+            for identifier in identifiers:
+                (public / directory / f"{identifier}.jpg").write_bytes(b"fixture image")
+        train_rows = []
+        for index, identifier in enumerate(train_ids):
+            row = {"StudyInstanceUID": identifier}
+            for col in classes:
+                row[col] = index % 2
+            row["CVC - Normal"] = 1
+            row["Swan Ganz Catheter Present"] = 0
+            row["PatientID"] = f"patient{index // 2:02d}"
+            train_rows.append(row)
+        pd.DataFrame(train_rows).to_csv(public / "train.csv", index=False)
+        pd.DataFrame(
+            [{"StudyInstanceUID": identifier, "label": "ETT - Normal", "data": "[[0, 0]]"} for identifier in train_ids]
+        ).to_csv(public / "train_annotations.csv", index=False)
+        test_rows = []
+        for index, identifier in enumerate(test_ids):
+            row = {"StudyInstanceUID": identifier}
+            for col in classes:
+                row[col] = index % 2
+            row["CVC - Normal"] = 1
+            row["Swan Ganz Catheter Present"] = 0
+            row["PatientID"] = f"test_patient{index:02d}"
+            test_rows.append(row)
+        test_df = pd.DataFrame(test_rows)
+        test_df.to_csv(private / "test.csv", index=False)
+        sample = test_df[["StudyInstanceUID"] + classes].copy()
+        sample[classes] = 0
+        sample.to_csv(public / "sample_submission.csv", index=False)
+    elif competition_id == PIZZA:
+        train_records = [
+            {
+                "request_id": identifier,
+                "request_title": f"title {index}",
+                "request_text_edit_aware": f"body {index}",
+                "requester_username": f"user_{index}",
+                "request_text": f"raw body {index}",
+                "requester_user_flair": "shroom" if index % 2 else None,
+                "requester_received_pizza": bool(index % 2),
+            }
+            for index, identifier in enumerate(train_ids)
+        ]
+        test_records = [
+            {
+                "request_id": identifier,
+                "request_title": f"test title {index}",
+                "request_text_edit_aware": f"test body {index}",
+                "requester_username": f"test_user_{index}",
+            }
+            for index, identifier in enumerate(test_ids)
+        ]
+        (public / "train.json").write_text(json.dumps(train_records, indent=4))
+        (public / "test.json").write_text(json.dumps(test_records, indent=4))
+        (public / "train").mkdir()
+        (public / "test").mkdir()
+        (public / "train/train.json").write_text(json.dumps(train_records, indent=4))
+        (public / "test/test.json").write_text(json.dumps(test_records, indent=4))
+        answers = pd.DataFrame(
+            [{"request_id": identifier, "requester_received_pizza": index % 2} for index, identifier in enumerate(test_ids)]
+        )
+        answers.to_csv(private / "test.csv", index=False)
+        sample = answers.copy()
+        sample["requester_received_pizza"] = 0
+        sample.to_csv(public / "sampleSubmission.csv", index=False)
     else:
         train_ids = [str(100 + index) for index in range(12)]
         test_ids = [str(200 + index) for index in range(10)]
@@ -153,11 +225,11 @@ def test_conversion_and_original_score_preserved(converted, tmp_path):
     competition, directory, manifest = converted
     assert manifest["target_count"] == manifest["actual_count"] == 2
     grader = WarmupGrader(competition, directory)
-    sample = directory / "public/sample_submission.csv"
+    sample = directory / "public" / SAMPLE_FILES[competition.id]
     report, feedback, valid = grader.grade(sample, tmp_path / "results")
     assert valid
     assert feedback["status"] == "scored"
-    original = pd.read_csv(competition.sample_submission, dtype={"id": str, "example_id": str})
+    original = pd.read_csv(competition.sample_submission, dtype={ID_COLUMNS[competition.id]: str})
     expected = competition.grader(original, grader.original_answers)
     assert report["score"] == expected
     shuffled = read_table(sample).sample(frac=1, random_state=5)
@@ -186,6 +258,24 @@ def test_conversion_and_original_score_preserved(converted, tmp_path):
             assert not (directory / "public/train/masks" / f"{identifier}.png").exists()
         depths = read_table(directory / "public/depths.csv")
         assert not set(depths["id"]) & set(manifest["warmup_ids"])
+    elif competition.id == RANZCR:
+        remaining = read_table(directory / "public/train.csv")
+        annotations = read_table(directory / "public/train_annotations.csv")
+        assert not set(annotations["StudyInstanceUID"]) & set(manifest["warmup_ids"])
+        assert not set(remaining["PatientID"]) & set(grader.warmup_answers["PatientID"])
+        assert feedback["score"] == 0.5
+        for identifier in manifest["warmup_ids"]:
+            assert not (directory / "public/train" / f"{identifier}.jpg").exists()
+            assert (directory / "public/test" / f"{identifier}.jpg").is_file()
+    elif competition.id == PIZZA:
+        remaining = json.loads((directory / "public/train.json").read_text())
+        combined_test = json.loads((directory / "public/test.json").read_text())
+        assert remaining == json.loads((directory / "public/train/train.json").read_text())
+        assert combined_test == json.loads((directory / "public/test/test.json").read_text())
+        assert len(remaining) == 10 and len(combined_test) == 12
+        assert not {row["request_id"] for row in remaining} & set(manifest["warmup_ids"])
+        assert all("requester_received_pizza" not in row and "request_text" not in row for row in combined_test)
+        assert feedback["score"] == 0.5
 
 
 def test_ai4code_rejects_duplicate_cells_in_source(tmp_path):
@@ -201,8 +291,8 @@ def test_ai4code_rejects_duplicate_cells_in_source(tmp_path):
 def test_invalid_submission_ids(converted, tmp_path, defect):
     competition, directory, _ = converted
     grader = WarmupGrader(competition, directory)
-    sample = read_table(directory / "public/sample_submission.csv")
-    column = "example_id" if competition.id == TFQA else "id"
+    sample = read_table(directory / "public" / SAMPLE_FILES[competition.id])
+    column = ID_COLUMNS[competition.id]
     if defect == "missing":
         sample = sample.iloc[1:]
     elif defect == "extra":
@@ -226,7 +316,7 @@ def test_invalid_submission_ids(converted, tmp_path, defect):
 def test_malformed_predictions_write_invalid_reports(converted, tmp_path):
     competition, directory, _ = converted
     grader = WarmupGrader(competition, directory)
-    submission = read_table(directory / "public/sample_submission.csv")
+    submission = read_table(directory / "public" / SAMPLE_FILES[competition.id])
     if competition.id == CHAI:
         submission = submission.drop(columns="PredictionString")
     elif competition.id == SALT:
@@ -235,6 +325,10 @@ def test_malformed_predictions_write_invalid_reports(converted, tmp_path):
         submission[submission.columns[1]] = "invalid probability"
     elif competition.id == "AI4Code":
         submission["cell_order"] = "a"
+    elif competition.id == RANZCR:
+        submission["ETT - Abnormal"] = 1.5
+    elif competition.id == PIZZA:
+        submission["requester_received_pizza"] = -0.1
     else:
         submission["PredictionString"] = "bad:span"
     path = tmp_path / "bad.csv"
@@ -290,7 +384,7 @@ def test_unreadable_csv_replaces_old_report(converted, tmp_path):
     competition, directory, _ = converted
     grader = WarmupGrader(competition, directory)
     results = tmp_path / "results"
-    grader.grade(directory / "public/sample_submission.csv", results)
+    grader.grade(directory / "public" / SAMPLE_FILES[competition.id], results)
     path = tmp_path / "empty.csv"
     path.write_text("")
     report, feedback, valid = grader.grade(path, results)

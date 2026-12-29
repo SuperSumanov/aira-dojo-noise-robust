@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from dojo.tasks.mlebench.warmup.converters import CONVERTERS
-from dojo.tasks.mlebench.warmup.datasets import check_ids, read_table
+from dojo.tasks.mlebench.warmup.datasets import ID_COLUMNS, SAMPLE_FILES, check_ids, read_table
 
 
 def inventory(directory: Path) -> dict:
@@ -31,8 +31,7 @@ def inventory(directory: Path) -> dict:
 
 
 def submission_ids(competition_id, sample):
-    column = "example_id" if competition_id == "tensorflow2-question-answering" else "id"
-    return check_ids(sample[column])
+    return check_ids(sample[ID_COLUMNS[competition_id]])
 
 
 def prepare_warmup(data_dir: Path, output: Path, competition_id: str, seed=0, count=None):
@@ -43,7 +42,8 @@ def prepare_warmup(data_dir: Path, output: Path, competition_id: str, seed=0, co
         raise FileExistsError(f"Use a new version directory: {output}")
     if output.is_relative_to(source.parent) or source.is_relative_to(output):
         raise ValueError("Warmup output must be separate from the source prepared directory")
-    sample = read_table(source / "sample_submission.csv")
+    sample_name = SAMPLE_FILES[competition_id]
+    sample = read_table(source / sample_name)
     original_ids = submission_ids(competition_id, sample)
     if competition_id == "tensorflow2-question-answering":
         original_samples = {identifier.rsplit("_", 1)[0] for identifier in original_ids}
@@ -71,7 +71,7 @@ def prepare_warmup(data_dir: Path, output: Path, competition_id: str, seed=0, co
             if competition_id == "tensorflow2-question-answering"
             else warmup_samples
         )
-        combined = submission_ids(competition_id, read_table(stage / "public/sample_submission.csv"))
+        combined = submission_ids(competition_id, read_table(stage / "public" / sample_name))
         if set(original_ids) & set(warmup_rows) or set(combined) != set(original_ids + warmup_rows):
             raise ValueError("Combined sample submission IDs do not match the split")
         if metadata["train_count"] <= len(warmup_samples):

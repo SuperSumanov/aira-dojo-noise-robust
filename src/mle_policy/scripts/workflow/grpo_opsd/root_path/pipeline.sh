@@ -7,6 +7,7 @@ input=$1 adapter=$2 output=$3 log=$4 scratch=$5
 source "$workflow/common.sh"
 
 data="$log/dataset"
+GRPO_MIN_ROWS=${GRPO_MIN_ROWS:-128}
 credit=()
 if [[ -n ${PATH_LAMBDA:-} ]]; then credit+=(--lambda "$PATH_LAMBDA"); fi
 if [[ -n ${PATH_CLIP_TOP:-} ]]; then credit+=(--clip-top "$PATH_CLIP_TOP"); fi
@@ -47,6 +48,7 @@ with open(sys.argv[1]) as groups:
     task, = {json.loads(line)['task'] for line in groups}
 print({'chaii-hindi-and-tamil-question-answering': 1,
        'tgs-salt-identification-challenge': 1,
+       'AI4Code': 1,
        'dog-breed-identification': 2}[task])
 PYTHON
         )

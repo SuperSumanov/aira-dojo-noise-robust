@@ -23,7 +23,9 @@ MLE_MACHINE=pro6000 bash src/mle_policy/scripts/workflow/grpo_opsd/root_path/pip
     "$input" "$adapter" "$output" "$log" "$scratch"
 ```
 
-`root_path/pipeline.sh` 直接调用 `mle_policy.src.data.path.to_training` 和 `mle_policy.src.data.path_opsd.build_dataset`，两者共用按距离衰减的虚拟根价值。默认 Chaii、TGS 用 β=1，Dog 用 β=2。GRPO 转 Parquet 后仅在不足 128 行时由 `expand-train` 重复抽样补到 128 行。OPSD 预算按补齐后的行数计算。路径内从末尾向根选择起点，优先保留较晚的决策。生成后检查 `path_opsd_data/pairs.sampling.json` 的 `endpoint_quotas` 和 `endpoint_rows`；统计根节点起点占比时，在 `pairs.jsonl` 中比较 `span[0] == path[0]`。
+`root_path/pipeline.sh` 直接调用 `mle_policy.src.data.path.to_training` 和 `mle_policy.src.data.path_opsd.build_dataset`，两者共用按距离衰减的虚拟根价值。默认 Chaii、TGS、AI4Code 用 β=1，Dog 用 β=2。路径内从末尾向根选择起点，优先保留较晚的决策。生成后检查 `path_opsd_data/pairs.sampling.json` 的 `endpoint_quotas` 和 `endpoint_rows`；统计根节点起点占比时，在 `pairs.jsonl` 中比较 `span[0] == path[0]`。
+
+`GRPO_MIN_ROWS` 默认 128。在 `prepare_data` 启动命令前加 `GRPO_MIN_ROWS=512`，将长度过滤后的 GRPO 训练集补到至少 512 行。超过下限时保留全部样本。`status.md` 和 `parquet.log` 记录补齐前的 `original_rows`、下限 `min_rows` 和补齐后的 `train_rows`。OPSD 预算取 `train_rows` 的一半向下取整，续跑直接复用已有 Parquet。
 
 在已分配两张空闲 H200 的计算节点、仓库根目录执行。入口负责启动本机数据环境和训练容器。首轮第二个参数传空字符串，后续轮次传上一轮完整的 `opsd/lora_adapter`。
 

@@ -131,7 +131,7 @@ train_grpo() {
     local grpo_jsonl=$1 launcher=$2 batch=$3 counts train val max_prompt max_response grpo_steps
     shift 3
     container bash -c 'cd /workspace/verl; python my_recipes/mle_policy/src/dataset/build_grpo_parquet.py --input "$1" --output-dir "$2" --model-path "$3" --max-length 65536 --enable-thinking true --reasoning-effort medium' _ "$grpo_jsonl" "$log/parquet" "$model" > "$log/parquet.log" 2>&1
-    check expand-train "$log/parquet" >> "$log/parquet.log"
+    check expand-train "$log/parquet" --min-rows "$GRPO_MIN_ROWS" | tee -a "$log/parquet.log" "$log/status.md"
     counts=$(check parquet "$log/parquet" "$@")
     read -r train val max_prompt max_response <<< "$counts"
     if (( train < batch )); then batch=$((train / (nproc * 2) * (nproc * 2))); fi

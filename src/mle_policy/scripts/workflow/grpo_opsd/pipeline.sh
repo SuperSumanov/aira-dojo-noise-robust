@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+GRPO_MIN_ROWS=${GRPO_MIN_ROWS:-128}
 workflow=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$workflow/../../../../.." && pwd)
 cd "$repo"

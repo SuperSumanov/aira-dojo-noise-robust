@@ -5,7 +5,7 @@ from random import Random
 from pathlib import Path
 
 
-def expand_train(path: Path) -> None:
+def expand_train(path: Path, min_rows: int) -> None:
     import pyarrow as pa
     import pyarrow.parquet as pq
 
@@ -13,7 +13,9 @@ def expand_train(path: Path) -> None:
     size = pq.read_metadata(train).num_rows
     if not size:
         raise ValueError('No GRPO rows after filtering')
-    min_rows = 128
+    if min_rows < 1:
+        raise ValueError('Expected a positive minimum training row count')
+    print(f'GRPO original_rows={size} min_rows={min_rows} train_rows={max(size, min_rows)}')
     if size >= min_rows:
         return
     table = pq.read_table(train)
@@ -89,9 +91,10 @@ if __name__ == "__main__":
     parser.add_argument("kind", choices=("parquet", "adapter", "expand-train"))
     parser.add_argument("path", type=Path)
     parser.add_argument("--train-only", action="store_true")
+    parser.add_argument("--min-rows", type=int, default=128)
     args = parser.parse_args()
     if args.kind == 'expand-train':
-        expand_train(args.path)
+        expand_train(args.path, args.min_rows)
     elif args.kind == "parquet":
         check_parquet(args.path, train_only=args.train_only)
     else:

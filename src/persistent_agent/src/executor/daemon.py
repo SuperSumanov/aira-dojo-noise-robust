@@ -369,14 +369,20 @@ def handle_grep_files(state: DaemonState, payload: dict[str, Any]) -> dict[str, 
         raise ValueError("pattern must be a non-empty string")
     raw_path = payload.get("path", ".")
     root = _resolve_workspace_path(state, raw_path, allow_root=True)
+    if _is_under_readonly_data(state, root):
+        raise PermissionError(f"Refusing to grep inside read-only data directory: {raw_path}")
     max_matches = max(1, int(payload.get("max_matches", 100)))
     regex = re.compile(pattern)
+    deadline = time.monotonic() + 20.0
 
     matches: list[dict[str, Any]] = []
     truncated = False
 
     def search_file(file_path: Path) -> None:
         nonlocal truncated
+        if time.monotonic() >= deadline:
+            truncated = True
+            return
         try:
             if file_path.stat().st_size > 2 * 1024 * 1024:
                 return
@@ -398,6 +404,9 @@ def handle_grep_files(state: DaemonState, payload: dict[str, Any]) -> dict[str, 
         search_file(root)
     else:
         for dirpath, dirnames, filenames in os.walk(root):
+            if time.monotonic() >= deadline:
+                truncated = True
+                break
             current = Path(dirpath)
             dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and d != "data")
             for name in sorted(filenames):

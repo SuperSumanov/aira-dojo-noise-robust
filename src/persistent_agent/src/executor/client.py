@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.request
@@ -49,6 +50,10 @@ class ExecutorClient:
             raise ExecutorError(f"{route} failed ({exc.code}): {err_msg}") from exc
         except urllib.error.URLError as exc:
             raise ExecutorError(f"{route} connection error: {exc.reason}") from exc
+        except TimeoutError as exc:
+            raise ExecutorError(f"{route} timed out after {timeout_s:.1f}s") from exc
+        except (http.client.HTTPException, OSError) as exc:
+            raise ExecutorError(f"{route} transport error: {exc}") from exc
 
     def health(self, timeout_s: float = 5.0) -> dict[str, Any]:
         return self._request("GET", "/health", timeout_s=timeout_s)

@@ -14,7 +14,7 @@
   "default_entry_command": "python solution.py",
   "default_entry_file": "solution.py",
   "default_submission_path": "submission.csv",
-  "max_episodes": 200,
+  "max_episodes": 99999,
   "session_timeout_s": 86400.0,
   "enable_vision": false,
   "analysis_max_turns": 4,

@@ -37,6 +37,13 @@ PYTHONPATH=src /research/d2/gds/zzchen2/anaconda/envs/aira-dojo/bin/python -m pe
 
 - 续跑从 `<output_dir>/session_state.json` 恢复游标、对话上下文和累计计时，并复用已有 `work/`（代码、`.git` 历史、`.home/.cache` 缓存的模型权重全部保留）。
 - 若检测到显卡/硬件变化，宿主自动在上下文末尾追加一行硬件变更提示。
+- **批量续跑整个并发目录**（如 4 卡 `salloc` 下续跑 `run_0`–`run_3`），直接用 [resume_batch.py](../../utils/resume_batch.py)，自动读取每个 `run_*/config.json` 并错峰启动：
+
+```bash
+python src/persistent_agent/utils/resume_batch.py \
+  outputs/persistent_agent/ai4code_p8_1231_1526 \
+  --jobid 43980
+```
 
 ---
 

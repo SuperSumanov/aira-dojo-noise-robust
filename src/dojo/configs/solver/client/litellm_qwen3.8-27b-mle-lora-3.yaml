@@ -1,6 +1,6 @@
 _target_: dojo.config_dataclasses.client.base.ClientConfig
 api: litellm
-model_id: "qwen3.5-9b"
-base_url: "http://192.168.50.54:8000/v1"
+model_id: "qwen3.8-27b-mle-lora-3"
+base_url: "http://127.0.0.1:8000/v1"
 use_azure_client: false
 provider: selfhosted
